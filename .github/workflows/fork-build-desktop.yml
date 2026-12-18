@@ -64,7 +64,17 @@ jobs:
         shell: bash
         env:
           T3CODE_DESKTOP_UPDATE_REPOSITORY: none
+          T3CODE_DESKTOP_KEEP_STAGE: "1"
         run: vp run dist:desktop:win:x64
+
+      - name: List packaged files
+        if: failure()
+        shell: bash
+        run: |
+          for dir in $(find "$TEMP" "$RUNNER_TEMP" -maxdepth 5 -type d -name '*-unpacked' 2>/dev/null); do
+            echo "== $dir"
+            (cd "$dir" && find . -type f | sort)
+          done
 
       - name: Publish fork-latest release
         shell: bash
