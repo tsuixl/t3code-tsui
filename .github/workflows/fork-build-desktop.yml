@@ -59,11 +59,14 @@ jobs:
         run: node scripts/update-release-package-versions.ts "${{ steps.version.outputs.version }}"
 
       # An update repository without an owner/repo pair leaves out app-update.yml, so the
-      # app never polls this private repository or upstream for updates.
+      # app never polls this repository or upstream for updates.
+      # The untrusted-bundle flag skips the Windows-host-only compile cache (75 files, over the
+      # 80-file payload limit) and bundle self-check, matching upstream's Linux cross-build.
       - name: Build installer
         shell: bash
         env:
           T3CODE_DESKTOP_UPDATE_REPOSITORY: none
+          T3CODE_DESKTOP_UNTRUSTED_BUNDLE: "true"
           T3CODE_DESKTOP_KEEP_STAGE: "1"
         run: vp run dist:desktop:win:x64
 
