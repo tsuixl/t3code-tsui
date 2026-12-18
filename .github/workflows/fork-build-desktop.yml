@@ -58,6 +58,10 @@ jobs:
         shell: bash
         run: node scripts/update-release-package-versions.ts "${{ steps.version.outputs.version }}"
 
+      - name: Apply Tsui Code branding
+        shell: bash
+        run: node fork/apply-branding.mjs
+
       # An update repository without an owner/repo pair leaves out app-update.yml, so the
       # app never polls this repository or upstream for updates.
       # The untrusted-bundle flag skips the Windows-host-only compile cache (75 files, over the
@@ -95,5 +99,5 @@ jobs:
           gh release delete fork-latest --cleanup-tag --yes || true
           gh release create fork-latest "${assets[@]}" \
             --target "$GITHUB_SHA" \
-            --title "T3 Code $VERSION (fork ${GITHUB_SHA::7})" \
-            --notes "Unsigned Windows x64 build of upstream v$VERSION plus fork changes at $GITHUB_SHA."
+            --title "Tsui Code $VERSION (${GITHUB_SHA::7})" \
+            --notes "Unofficial, unsigned Windows x64 build. Not affiliated with or endorsed by T3 Tools, Inc. Based on T3 Code v$VERSION source code plus this fork's changes at $GITHUB_SHA."
