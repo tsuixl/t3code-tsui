@@ -1,0 +1,86 @@
+# Fork-only: builds the unsigned Windows x64 installer and replaces the single
+# `fork-latest` release with it. Upstream's release workflows only run in pingdotgg/t3code.
+name: Fork build desktop
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+      - ".github/workflows/fork-sync-stable.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: fork-build-desktop
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    if: github.repository != 'pingdotgg/t3code'
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      # Full history without blobs, so the version can come from the newest stable tag.
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/.repos/
+
+      - name: Resolve version
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="$(git describe --tags --abbrev=0 --match 'v[0-9]*' --exclude '*-*')"
+          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Setup dependencies
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          install-args: --filter=@t3tools/desktop... --filter=t3... --filter=@t3tools/scripts...
+
+      # Public T3 Connect identifiers (Clerk + relay), the same ones official builds embed.
+      - name: Enable T3 Connect
+        shell: bash
+        run: cp .env.example .env
+
+      - name: Align package versions
+        shell: bash
+        run: node scripts/update-release-package-versions.ts "${{ steps.version.outputs.version }}"
+
+      # An update repository without an owner/repo pair leaves out app-update.yml, so the
+      # app never polls this private repository or upstream for updates.
+      - name: Build installer
+        shell: bash
+        env:
+          T3CODE_DESKTOP_UPDATE_REPOSITORY: none
+        run: vp run dist:desktop:win:x64
+
+      - name: Publish fork-latest release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          assets=(release/*.exe)
+          if [[ ${#assets[@]} -eq 0 ]]; then
+            echo "::error::No installer found in release/"
+            exit 1
+          fi
+          gh release delete fork-latest --cleanup-tag --yes || true
+          gh release create fork-latest "${assets[@]}" \
+            --target "$GITHUB_SHA" \
+            --title "T3 Code $VERSION (fork ${GITHUB_SHA::7})" \
+            --notes "Unsigned Windows x64 build of upstream v$VERSION plus fork changes at $GITHUB_SHA."
