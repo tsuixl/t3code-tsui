@@ -1,5 +1,5 @@
 > [!IMPORTANT]
-> **Tsui Code** is an unofficial personal fork based on the T3 Code source code. It is not affiliated with or endorsed by T3 Tools, Inc. It turns off telemetry and adds a `T3CODE_GIT_PASSIVE_STATUS=off` switch that stops background Git status scans. The official project is [pingdotgg/t3code](https://github.com/pingdotgg/t3code). Everything below is upstream's README.
+> **Tsui Code** is an unofficial personal fork based on the T3 Code source code. It is not affiliated with or endorsed by T3 Tools, Inc. It turns off telemetry and adds a `T3CODE_GIT=off` switch that stops T3 Code from running Git itself (agents and terminals still can). The official project is [pingdotgg/t3code](https://github.com/pingdotgg/t3code). Everything below is upstream's README.
 
 <p align="center">
   <a href="https://t3.codes">

@@ -7,7 +7,6 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
-import { gitPassiveStatusDisabled } from "../fork/gitPassiveStatus.ts";
 import * as ProjectEnrichment from "../project/ProjectEnrichmentService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
@@ -166,7 +165,6 @@ export const layerObserver = Layer.effect(
         threadId,
         cwds,
       }) {
-        if (gitPassiveStatusDisabled) return;
         yield* Effect.forEach(
           cwds,
           (cwd) =>
@@ -184,7 +182,6 @@ export const layerObserver = Layer.effect(
       }),
       refresh: Effect.fn("RunFinalizationService.refresh")(
         function* ({ cwd, threadId, runId }) {
-          if (gitPassiveStatusDisabled) return;
           const [, local] = yield* Effect.all(
             [workspaceEntries.refresh(cwd, "passive"), vcsStatus.refreshLocalStatus(cwd)],
             { concurrency: "unbounded" },

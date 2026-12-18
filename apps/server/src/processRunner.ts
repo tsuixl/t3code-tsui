@@ -15,6 +15,7 @@ import {
   decodeUtf8,
   type CollectedUint8StreamText,
 } from "@t3tools/provider-core/server/collectStreamText";
+import { disabledGitOutput, isDisabledGitCommand } from "./fork/gitDisabled.ts";
 
 export interface ProcessRunInput {
   readonly command: string;
@@ -399,7 +400,9 @@ export const make = Effect.fn("ProcessRunner.make")(function* () {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
 
   const run: ProcessRunner["Service"]["run"] = (input) =>
-    finalizeRunProcess(runProcessCore(spawner, input), input);
+    isDisabledGitCommand(input.command)
+      ? Effect.succeed(disabledGitOutput)
+      : finalizeRunProcess(runProcessCore(spawner, input), input);
 
   return ProcessRunner.of({
     run,
