@@ -37,6 +37,7 @@ import { routineSpan, withoutRoutineSpans } from "@t3tools/shared/observability"
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
+import { gitPassiveStatusDisabled } from "../fork/gitPassiveStatus.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -1548,10 +1549,13 @@ export const make = Effect.gen(function* () {
         if (input.includeRemote !== false) yield* acquireBranchChangesDemand(cwd);
         const subscription = yield* PubSub.subscribe(changesPubSub);
         // Watch before reading so a checkout in between still publishes.
-        yield* Effect.acquireRelease(retainHeadWatcher(cwd), () => releaseHeadWatcher(cwd));
+        if (!gitPassiveStatusDisabled)
+          yield* Effect.acquireRelease(retainHeadWatcher(cwd), () => releaseHeadWatcher(cwd));
         // Nothing reconciled index or worktree edits while no subscriber was open, so totals
         // cached here or in GitManager may predate them.
-        const loadedLocal = yield* getOrLoadLocalStatus(cwd, { reload: firstSubscriber });
+        const loadedLocal = yield* getOrLoadLocalStatus(cwd, {
+          reload: firstSubscriber && !gitPassiveStatusDisabled,
+        });
         // Read the snapshot and the last published revision together: every earlier change is
         // already in this cache, so replaying it could only roll the snapshot back.
         const [snapshotRevision, cachedStatus] = yield* Ref.modify(cacheRef, (cache) => {
@@ -1563,7 +1567,7 @@ export const make = Effect.gen(function* () {
         });
         const initialLocal = cachedStatus?.local?.value ?? loadedLocal;
         const initialRemote = cachedStatus?.remote?.value ?? null;
-        if (input.includeRemote !== false) {
+        if (input.includeRemote !== false && !gitPassiveStatusDisabled) {
           yield* retainRemotePoller(
             cwd,
             input.cwd,
@@ -1571,7 +1575,7 @@ export const make = Effect.gen(function* () {
           );
         }
         const release =
-          input.includeRemote === false
+          input.includeRemote === false || gitPassiveStatusDisabled
             ? Effect.void
             : releaseRemotePoller(cwd, input.cwd).pipe(Effect.ignore, Effect.asVoid);
 
@@ -1634,7 +1638,8 @@ export const make = Effect.gen(function* () {
       Effect.gen(function* () {
         const cwd = yield* withFileSystem(normalizeCwd(input.cwd));
         const subscription = yield* PubSub.subscribe(branchChangesPubSub);
-        yield* Effect.acquireRelease(retainHeadWatcher(cwd), () => releaseHeadWatcher(cwd));
+        if (!gitPassiveStatusDisabled)
+          yield* Effect.acquireRelease(retainHeadWatcher(cwd), () => releaseHeadWatcher(cwd));
         const branch = yield* refreshBranchStatusCore(cwd);
         const initial = { refName: branch.refName, isRepo: branch.isRepo };
         return withBoundedBacklog(
