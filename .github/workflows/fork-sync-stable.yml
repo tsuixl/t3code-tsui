@@ -1,0 +1,92 @@
+# Fork-only: merges the newest upstream stable tag (vX.Y.Z) into main once a day.
+# Needs the UPSTREAM_SYNC_TOKEN secret: a fine-grained PAT for this repository with
+# Contents and Workflows read/write (GITHUB_TOKEN cannot push upstream workflow edits).
+# Its push to main starts fork-build-desktop.yml.
+name: Fork sync stable
+
+on:
+  schedule:
+    - cron: "17 20 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: fork-sync-stable
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  sync:
+    if: github.repository != 'pingdotgg/t3code'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      UPSTREAM_URL: https://github.com/pingdotgg/t3code.git
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+          token: ${{ secrets.UPSTREAM_SYNC_TOKEN }}
+
+      - name: Find newest stable tag
+        id: tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="$(git ls-remote --tags --refs "$UPSTREAM_URL" 'v*' \
+            | awk '{print $2}' | sed 's#refs/tags/##' \
+            | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          git fetch --no-tags "$UPSTREAM_URL" "refs/tags/$tag:refs/tags/$tag"
+          if git merge-base --is-ancestor "$tag" HEAD; then
+            echo "main already contains $tag"
+            echo "merge=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "merge=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Merge
+        id: merge
+        if: steps.tag.outputs.merge == 'true'
+        shell: bash
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git merge --no-edit -m "fork: merge upstream $TAG" "$TAG"; then
+            git push origin HEAD:main "refs/tags/$TAG"
+          else
+            git diff --name-only --diff-filter=U > "$RUNNER_TEMP/conflicts.txt"
+            git merge --abort
+            echo "conflicted=true" >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
+
+      - name: Report conflict
+        if: failure() && steps.merge.outputs.conflicted == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          title="Upstream $TAG merge conflict"
+          if [[ "$(gh issue list --state open --search "in:title \"$title\"" --json number --jq length)" != "0" ]]; then
+            exit 0
+          fi
+          {
+            echo "Merging upstream \`$TAG\` into \`main\` conflicts. Resolve locally:"
+            echo
+            echo '```sh'
+            echo "git fetch upstream tag $TAG --no-tags && git merge $TAG"
+            echo '```'
+            echo
+            echo "Conflicted files:"
+            sed 's/^/- `/; s/$/`/' "$RUNNER_TEMP/conflicts.txt"
+          } > "$RUNNER_TEMP/body.md"
+          gh issue create --title "$title" --body-file "$RUNNER_TEMP/body.md"
