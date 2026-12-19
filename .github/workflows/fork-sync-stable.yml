@@ -1,4 +1,5 @@
-# Fork-only: merges the newest upstream stable tag (vX.Y.Z) into main once a day.
+# Fork-only: merges the newest upstream stable tag (vX.Y.Z) into main every 3 hours
+# (upstream releases at no fixed time of day; a no-op run takes about a minute).
 # Needs the UPSTREAM_SYNC_TOKEN secret: a fine-grained PAT for this repository with
 # Contents and Workflows read/write (GITHUB_TOKEN cannot push upstream workflow edits).
 # Its push to main starts fork-build-desktop.yml.
@@ -6,7 +7,7 @@ name: Fork sync stable
 
 on:
   schedule:
-    - cron: "17 20 * * *"
+    - cron: "17 */3 * * *"
   workflow_dispatch:
 
 concurrency:
