@@ -12,6 +12,7 @@ import {
 } from "@t3tools/client-runtime/state/peerLinks";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
+import { projectPanelPath } from "@t3tools/client-runtime/project-entry-path";
 import {
   finishThreadMessageJump,
   pendingThreadMessageJump,
@@ -43,6 +44,14 @@ import {
   threadRuntimeHasInterruptibleRun,
 } from "@t3tools/client-runtime/state/thread-execution";
 import {
+  applyThreadDocumentFileStatus,
+  deriveThreadDocumentSource,
+  EMPTY_THREAD_DOCUMENT_PREFERENCES,
+  groupThreadDocuments,
+  reconcileThreadDocumentPreferences,
+  threadDocumentCheckPaths,
+} from "@t3tools/client-runtime/state/thread-documents";
+import {
   EMPTY_ENVIRONMENT_THREAD_STATE,
   threadErrorText,
 } from "@t3tools/client-runtime/state/threads";
@@ -63,7 +72,7 @@ import {
   threadFeedRunIsUnsettled,
 } from "@t3tools/client-runtime/work-log/thread-feed";
 import { resolveUserMessageGrouping } from "@t3tools/client-runtime/user-message";
-import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import { AuthFilesystemReadScope, AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { MessageId, RunId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ThreadGuestMessage } from "@t3tools/contracts/guestShare";
@@ -73,7 +82,9 @@ import { formatModelSlugName } from "@t3tools/shared/model";
 import { voiceMessageDuration } from "@t3tools/shared/speech";
 import { videoMimeType } from "@t3tools/shared/video";
 import * as DateTime from "effect/DateTime";
+import * as Equal from "effect/Equal";
 import * as Option from "effect/Option";
+import * as Atom from "effect/reactivity/Atom";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { msg, part, plural } from "gt-i18n";
 import {
@@ -115,7 +126,13 @@ import { useCanMoveThreads } from "../../state/peerLinks.ts";
 import { useServerBrowserEnabled, useThreadServerBrowserTabCount } from "../../state/preview.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
-import { preferencesAtom, readPreferences, savePreferences } from "../../state/preferences.ts";
+import {
+  preferencesAtom,
+  preferencesLoadedAtom,
+  readPreferences,
+  savePreferences,
+} from "../../state/preferences.ts";
+import { projectEnvironment } from "../../state/projects.ts";
 import {
   readEnvironmentScope,
   serverEnvironment,
@@ -157,6 +174,7 @@ import { LocalPreviewScreen } from "../browser/LocalPreviewScreen.tsx";
 import { ThreadBrowserFloat } from "../browser/ThreadBrowserFloat.tsx";
 import { DevicePreviewScreen } from "../devices/DevicePreviewScreen.tsx";
 import { ThreadFilesInspectorPane } from "../files/FilesScreen.tsx";
+import { openAttachment } from "../files/openAttachment.ts";
 import { useThreadWorkspace } from "../files/threadWorkspace.ts";
 import { useHardwareKeyboardCommand } from "../keyboard/hardwareKeyboardCommands.ts";
 import { prewarmMarkdown } from "../markdown/Markdown.tsx";
@@ -189,6 +207,9 @@ import { BackgroundWorkLines } from "./ThreadBackgroundWorkScreen.tsx";
 import { ThreadGuestShareBar, useThreadGuestShare } from "./ThreadGuestShareBar.tsx";
 import { useCanShareWithGuest } from "./ThreadGuestShareScreen.tsx";
 import { ThreadHandoffCard } from "./ThreadHandoffCard.tsx";
+import { openPlanPreviewSheet } from "./PlanPreviewSheet.tsx";
+import { openThreadDocumentsSheet } from "./ThreadDocumentsSheet.tsx";
+import { updateThreadDocumentPreferences } from "./threadDocumentPreferences.ts";
 import {
   showThreadHostPressureNote,
   useThreadHostPressureNote,
@@ -596,6 +617,77 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
   const hostPressure = useThreadHostPressureNote(environmentId, threadId);
 
   const { cwd } = useThreadWorkspace(threadRef);
+  const documentItemsAtom = environmentThreadDetails.quietVisibleTurnItemsAtom(threadRef);
+  const documentSourceAtom = useMemo(
+    () =>
+      Atom.make((get) =>
+        deriveThreadDocumentSource(
+          get(documentItemsAtom),
+          get(environmentThreadDetails.checkpointSummariesAtom(threadRef)),
+          cwd,
+        ),
+      ).pipe(Atom.withEquality(Equal.equals)),
+    [cwd, documentItemsAtom, threadRef],
+  );
+  const documentThreadKey = scopedThreadKey(threadRef);
+  const documentsAtom = useMemo(
+    () =>
+      Atom.make((get) => {
+        const source = get(documentSourceAtom);
+        const stored =
+          get(preferencesAtom).threadDocumentPreferences[documentThreadKey] ??
+          EMPTY_THREAD_DOCUMENT_PREFERENCES;
+        const preferences = reconcileThreadDocumentPreferences(stored, source, cwd);
+        const groups = groupThreadDocuments(
+          source.documents,
+          preferences,
+          cwd,
+          get(documentItemsAtom),
+        );
+        return {
+          groups,
+          preferences,
+          checkPaths: cwd === null ? [] : threadDocumentCheckPaths(groups, preferences, cwd),
+          needsReconciliation: get(preferencesLoadedAtom) && stored !== preferences,
+        };
+      }).pipe(Atom.withEquality(Equal.equals)),
+    [cwd, documentItemsAtom, documentSourceAtom, documentThreadKey],
+  );
+  const documentCount = useAtomValue(documentsAtom, ({ groups, checkPaths }) => {
+    const count = groups.primary.length + groups.more.length;
+    return count > 0 || checkPaths.length > 0 ? count : null;
+  });
+  const canReadDocumentFiles = useEnvironmentScope(environmentId, AuthFilesystemReadScope);
+  const documentScope = useRef<{
+    readonly documentsAtom: typeof documentsAtom;
+    readonly signal: AbortSignal;
+  } | null>(null);
+  useLayoutEffect(() => {
+    if (!focused) return;
+    const scope = new AbortController();
+    documentScope.current = { documentsAtom, signal: scope.signal };
+    const unsubscribe = appAtomRegistry.subscribe(
+      documentsAtom,
+      (state) => {
+        if (!state.needsReconciliation) return;
+        updateThreadDocumentPreferences(
+          documentThreadKey,
+          (current) =>
+            reconcileThreadDocumentPreferences(
+              current,
+              appAtomRegistry.get(documentSourceAtom),
+              cwd,
+            ),
+          scope.signal,
+        );
+      },
+      { immediate: true },
+    );
+    return () => {
+      unsubscribe();
+      scope.abort();
+    };
+  }, [cwd, documentSourceAtom, documentThreadKey, documentsAtom, focused]);
   const activeInspectorMode: ThreadInspectorMode = (() => {
     if (chosenInspectorMode !== null) {
       if (chosenInspectorMode === "files" && cwd === null) return "git";
@@ -766,7 +858,76 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
   }
   const showBackgroundWork = useCallback(() => setAccessory("background"), []);
   const hideAccessory = useCallback(() => setAccessory(null), []);
+  const documentsLabel = m(msg("Documents"));
+  const proposedPlanLabel = m(msg("Proposed plan"));
+  const openDocuments = () => {
+    const scope = documentScope.current;
+    if (scope === null || scope.documentsAtom !== documentsAtom || scope.signal.aborted) return;
+    openThreadDocumentsSheet({
+      threadKey: documentThreadKey,
+      cwd,
+      documentsAtom,
+      signal: scope.signal,
+      onOpen: (signal) => {
+        if (
+          signal.aborted ||
+          cwd === null ||
+          !readEnvironmentScope(environmentId, AuthFilesystemReadScope)
+        )
+          return;
+        const source = appAtomRegistry.get(documentSourceAtom);
+        const { checkPaths, preferences } = appAtomRegistry.get(documentsAtom);
+        if (checkPaths.length === 0) return;
+        void executeAtomQuery(
+          appAtomRegistry,
+          projectEnvironment.threadDocumentFileStatus({
+            environmentId,
+            input: { cwd, paths: checkPaths },
+          }),
+          { refresh: true, signal, reportFailure: false, reportDefect: false },
+        ).then((result) => {
+          if (
+            result._tag !== "Success" ||
+            signal.aborted ||
+            appAtomRegistry.get(documentSourceAtom) !== source ||
+            !readEnvironmentScope(environmentId, AuthFilesystemReadScope)
+          )
+            return;
+          updateThreadDocumentPreferences(
+            documentThreadKey,
+            (current) => {
+              const effective = reconcileThreadDocumentPreferences(current, source, cwd);
+              return Equal.equals(effective, preferences)
+                ? applyThreadDocumentFileStatus(effective, result.value, cwd)
+                : current;
+            },
+            signal,
+          );
+        });
+      },
+      onPreview: (document) => {
+        if (document.kind === "plan") {
+          const title = document.title === proposedPlanLabel ? documentsLabel : proposedPlanLabel;
+          openPlanPreviewSheet(title, document.markdown, scope.signal);
+        } else if (document.kind === "file") {
+          navigation.push("ThreadFile", { ...threadRef, path: projectPanelPath(document.path) });
+        } else {
+          openAttachment(navigation, threadRef, document.attachment);
+        }
+      },
+    });
+  };
   const activityMenuItems = [
+    ...(documentCount !== null && (documentCount > 0 || canReadDocumentFiles)
+      ? [
+          {
+            id: "thread-documents",
+            title: documentCount === 0 ? documentsLabel : `${documentsLabel} (${documentCount})`,
+            icon: "doc.on.doc",
+            onPress: openDocuments,
+          },
+        ]
+      : []),
     ...(canShowSideChats
       ? [
           {

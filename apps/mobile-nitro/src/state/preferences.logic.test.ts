@@ -30,10 +30,12 @@ describe("decodePreferences", () => {
           baseFontSize: 99,
           codeWordBreak: true,
           usageLimitsShowUsed: true,
+          threadDocumentPreferences: { "env:example": { pinned: "plan:example" } },
         }),
       ),
     ).toEqual({
       ...DEFAULT_PREFERENCES,
+      threadDocumentPreferences: {},
       theme: "dark",
       followUpBehavior: "steer",
       projectGroupingMode: "separate",
@@ -41,6 +43,26 @@ describe("decodePreferences", () => {
       baseFontSize: 22,
       codeWordBreak: true,
       usageLimitsShowUsed: true,
+    });
+  });
+
+  it("decodes older hidden documents as removed alongside current thread preferences", () => {
+    const current = { pinned: [], removed: [], added: ["report.pdf"] };
+    const preferences = decodePreferences(
+      JSON.stringify({
+        threadDocumentPreferences: {
+          "env:older": { pinned: ["plan:example"], hidden: ["markdown:docs/notes.md"] },
+          "other-env:older": current,
+        },
+      }),
+    );
+    expect(preferences.threadDocumentPreferences).toEqual({
+      "env:older": {
+        pinned: ["plan:example"],
+        removed: ["markdown:docs/notes.md"],
+        added: [],
+      },
+      "other-env:older": current,
     });
   });
 
@@ -63,6 +85,13 @@ describe("decodePreferences", () => {
       projectGroupingMode: "repository_path",
       sidebarThreadGroupTint: true,
       threadListFilters: { environmentId: null, projectKey: "repo:github.com/t3/code" },
+      threadDocumentPreferences: {
+        "env:example": {
+          pinned: ["plan:example"],
+          removed: ["markdown:docs/notes.md"],
+          added: ["docs/notes.pdf"],
+        },
+      },
       threadSearchHistory: ["flaky deploy", "sidebar"],
       pullRequestListFilters: {
         environmentId: null,

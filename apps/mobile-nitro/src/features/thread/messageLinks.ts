@@ -109,6 +109,7 @@ export type MessageLinkMenuItemId =
   | "copy-relative-path"
   | "open-in-diff"
   | "open-file"
+  | "add-to-documents"
   | "save";
 
 /** apps/mobile's long-press menus for the links that are not plain web links. */
@@ -121,6 +122,7 @@ export function messageLinkMenuItems(
     readonly shareable?: boolean;
     /** Whether a turn of the thread changed the file, so its diff can open at it. */
     readonly changed?: boolean;
+    readonly canAddToDocuments?: boolean;
   } | null,
 ): ReadonlyArray<MessageLinkMenuItemId> {
   switch (target.kind) {
@@ -136,6 +138,7 @@ export function messageLinkMenuItems(
         ...(file?.fullPath ? (["copy-full-path"] as const) : []),
         ...(file?.relativePath ? (["copy-relative-path"] as const) : []),
         "open-file",
+        ...(file.canAddToDocuments ? (["add-to-documents"] as const) : []),
         ...(file?.shareable ? (["save"] as const) : []),
       ];
     default:

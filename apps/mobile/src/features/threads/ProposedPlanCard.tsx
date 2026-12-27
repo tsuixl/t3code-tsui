@@ -4,28 +4,51 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
+import {
+  setThreadDocumentState,
+  threadDocumentPlanId,
+} from "@t3tools/client-runtime/state/thread-documents";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { proposedPlanTitle, stripDisplayedPlanMarkdown } from "@t3tools/shared/proposedPlanText";
-import { useMessages, useGT } from "gt-react-native";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import { msg, useMessages, useGT } from "gt-react-native";
 
 import { useRef, useState, type ReactNode } from "react";
 import { View } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
+import { SymbolView } from "../../components/ui/AppSymbol";
 import { Button } from "../../components/ui/Button";
 import * as Dialog from "../../components/ui/Dialog";
+import { Menu } from "../../components/ui/Menu";
+import { mobilePreferencesAtom } from "../../state/preferences";
 import { projectEnvironment } from "../../state/projects";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { CopyTextButton } from "./CopyTextButton";
+import { useUpdateThreadDocumentPreferences } from "./useThreadDocumentsMenu";
 
 export function ProposedPlanCard(props: {
   readonly environmentId: EnvironmentId;
   readonly workspaceRoot: string | null | undefined;
+  readonly documentThreadKey: string;
+  readonly planId: string;
   readonly markdown: string;
   readonly renderMarkdown: (text: string) => ReactNode;
 }) {
   const m = useMessages();
   const gt = useGT();
+  const documentId = threadDocumentPlanId(props.planId);
+  const removedFromDocuments = useAtomValue(
+    mobilePreferencesAtom,
+    (result) =>
+      props.documentThreadKey !== "" &&
+      AsyncResult.isSuccess(result) &&
+      !result.waiting &&
+      result.value.threadDocumentPreferences?.[props.documentThreadKey]?.removed.includes(
+        documentId,
+      ) === true,
+  );
+  const updateDocuments = useUpdateThreadDocumentPreferences(props.documentThreadKey);
   const canWrite = useAtomValue(projectEnvironment.writeFile.permissionAtom(props.environmentId));
   const writeFile = useAtomCommand(projectEnvironment.writeFile, { reportFailure: false });
   const inFlight = useRef(false);
@@ -65,6 +88,33 @@ export function ProposedPlanCard(props: {
           {proposedPlanTitle(props.markdown) ?? gt`Proposed plan`}
         </Text>
         <CopyTextButton accessibilityLabel={gt`Copy plan`} text={contents} />
+        {removedFromDocuments ? (
+          <Menu
+            accessibilityLabel={m(msg("Plan actions"))}
+            actions={[{ id: "add-to-documents", title: m(msg("Add to documents")) }]}
+            onPressAction={({ nativeEvent }) => {
+              if (nativeEvent.event === "add-to-documents") {
+                updateDocuments((current) =>
+                  setThreadDocumentState(
+                    current,
+                    documentId,
+                    "normal",
+                    props.workspaceRoot ?? null,
+                  ),
+                );
+              }
+            }}
+          >
+            <View className="size-[30px] items-center justify-center">
+              <SymbolView
+                name="ellipsis"
+                size={13}
+                tintColorClassName="icon-subtle"
+                type="monochrome"
+              />
+            </View>
+          </Menu>
+        ) : null}
       </View>
       {props.renderMarkdown(stripDisplayedPlanMarkdown(props.markdown))}
       <View className="flex-row">

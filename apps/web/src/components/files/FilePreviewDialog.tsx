@@ -106,10 +106,18 @@ export function openFileLinkFromChat(
     panels.openFile(threadRef, relativePath, line);
     return;
   }
+  openFilePreviewDialog(threadRef, relativePath, line);
+}
+
+export function openFilePreviewDialog(
+  threadRef: ScopedThreadRef,
+  relativePath: string,
+  line?: number,
+): void {
   // A side chat's links open over the thread whose panel holds it.
   const hostRef = rightPanelHostRef(threadRef);
   // An earlier link may still be looking up its file; the newer click wins.
-  panels.markUserAction(hostRef);
+  useRightPanelStore.getState().markUserAction(hostRef);
   appAtomRegistry.set(filePreviewDialogAtom, {
     threadKey: scopedThreadKey(hostRef),
     value: { relativePath, line, revealRequestId: nextFileRevealRequestId() },

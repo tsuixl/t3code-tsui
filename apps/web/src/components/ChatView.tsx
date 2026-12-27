@@ -66,6 +66,7 @@ import {
   ThreadRightPanelSurfaceContent,
   ThreadWorkspaceMutationIdProvider,
 } from "./chat/ThreadWorkspaceReaders";
+import { PlanPreviewDialogHost } from "./chat/PlanPreviewDialog";
 import {
   filterNonRolledBackSubagentShells,
   hasAnyThreadSubagents,
@@ -5020,6 +5021,9 @@ export default function ChatView(props: ChatViewProps) {
         onConfirm={onConfirmRevertStable}
       />
       {embedded ? null : <LinkPullRequestDialogHost />}
+      {embedded || !isServerThread ? null : (
+        <PlanPreviewDialogHost threadRef={activeThreadRef} cwd={gitCwd ?? undefined} />
+      )}
       {/* A side chat's files open over its parent. A workflow step's thread has no parent chat. */}
       {!activeThreadRef ||
       (parentPanel && scopedThreadKey(parentPanel.hostRef) !== activeThreadKey) ? null : (

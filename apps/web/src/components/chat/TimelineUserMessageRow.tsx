@@ -30,7 +30,7 @@ import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { replaceComposerContextReferences } from "@t3tools/shared/composerContextReferences";
 import { composerFileLinksToPlainText } from "@t3tools/shared/composerInlineTokens";
-import { memo, use, useState, type ReactNode } from "react";
+import { memo, use, useState, type MouseEventHandler, type ReactNode } from "react";
 import {
   createMessageAttachmentPreviewProjector,
   selectMessageImageResources,
@@ -114,6 +114,8 @@ import {
   userMessageFileLabel,
 } from "./TimelineUserMessageRow.logic";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import { openContextMenuFromKeyboard } from "../../contextMenuSource";
+import { threadDocumentAttachmentContextMenu } from "./threadDocumentAttachmentMenu";
 
 // Drawn inside the media so dark screenshots keep an edge on the dark background.
 const MEDIA_EDGE_CLASS_NAME =
@@ -175,10 +177,12 @@ function UserFileCard({
   file,
   copyMarkdown,
   className,
+  onContextMenu,
 }: {
   readonly file: ChatFileAttachment;
   readonly copyMarkdown: string | undefined;
   readonly className?: string | undefined;
+  readonly onContextMenu: MouseEventHandler<HTMLElement> | undefined;
 }) {
   const ctx = use(TimelineRowCtx);
   const gt = useGT();
@@ -216,6 +220,8 @@ function UserFileCard({
   return (
     <div
       data-markdown-copy={copyMarkdown}
+      onContextMenu={onContextMenu}
+      onKeyDown={onContextMenu ? openContextMenuFromKeyboard : undefined}
       className={cn(
         "flex w-64 max-w-full items-center gap-1 rounded-2xl bg-message py-2 ps-2 pe-1 text-message-foreground",
         className,
@@ -269,10 +275,14 @@ const USER_FILE_CARDS_FOLD_AT = 4;
 function UserFileCards({
   files,
   copyMarkdownFor,
+  documentMenuFor,
   lastCardClassName,
 }: {
   readonly files: ReadonlyArray<ChatFileAttachment>;
   readonly copyMarkdownFor: (file: ChatFileAttachment) => string | undefined;
+  readonly documentMenuFor: (
+    file: ChatFileAttachment,
+  ) => MouseEventHandler<HTMLElement> | undefined;
   readonly lastCardClassName?: string | undefined;
 }) {
   const gt = useGT();
@@ -287,6 +297,7 @@ function UserFileCards({
           key={file.id}
           file={file}
           copyMarkdown={copyMarkdownFor(file)}
+          onContextMenu={documentMenuFor(file)}
           className={index === shown.length - 1 && !foldable ? lastCardClassName : undefined}
         />
       ))}
@@ -824,6 +835,13 @@ function UserTimelineRow({
     otherUserFiles.length > 0;
   const fileCopyMarkdown = (file: ChatFileAttachment) =>
     attachmentReferences.find((reference) => reference.attachmentId === file.id)?.source;
+  const documentThreadRef =
+    row.projectedItem?.visibility === "local" &&
+    row.projectedItem.sourceThreadId === ctx.threadRef?.threadId
+      ? ctx.threadRef
+      : null;
+  const documentMenuFor = (file: ChatFileAttachment) =>
+    threadDocumentAttachmentContextMenu(documentThreadRef, file, m);
   const plainText = replaceComposerContextReferences(
     resolvedContext.text,
     (reference) => reference.label,
@@ -943,6 +961,7 @@ function UserTimelineRow({
           record={record}
           annotationImage={annotationImage}
           attachment={attachment}
+          onFileContextMenu={attachment?.type === "file" ? documentMenuFor(attachment) : undefined}
           onExpandImage={(image) => {
             const preview = buildExpandedImagePreview(userImages, image.id, copySnapshot);
             if (preview) onImageExpand(preview);
@@ -1180,6 +1199,7 @@ function UserTimelineRow({
           <UserFileCards
             files={otherUserFiles}
             copyMarkdownFor={fileCopyMarkdown}
+            documentMenuFor={documentMenuFor}
             lastCardClassName="rounded-br-md"
           />
         </div>
@@ -1263,7 +1283,11 @@ function UserTimelineRow({
               ) : null}
               {fileCardsOnly ? (
                 <div className="flex flex-col items-end gap-1" onCopyCapture={onBodyCopyCapture}>
-                  <UserFileCards files={otherUserFiles} copyMarkdownFor={fileCopyMarkdown} />
+                  <UserFileCards
+                    files={otherUserFiles}
+                    copyMarkdownFor={fileCopyMarkdown}
+                    documentMenuFor={documentMenuFor}
+                  />
                 </div>
               ) : null}
               {!fileCardsOnly &&
@@ -1296,8 +1320,14 @@ function UserTimelineRow({
                       </>
                     );
                     if (file.downloadable !== false) {
+                      const documentMenu = documentMenuFor(file);
                       return (
-                        <div key={file.id} className="flex min-w-0 items-center gap-1">
+                        <div
+                          key={file.id}
+                          className="flex min-w-0 items-center gap-1"
+                          onContextMenu={documentMenu}
+                          onKeyDown={documentMenu ? openContextMenuFromKeyboard : undefined}
+                        >
                           <button
                             type="button"
                             aria-label={gt`Preview ${{ label }}`}

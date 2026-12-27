@@ -1,4 +1,8 @@
 import { ThreadSwipePreferences } from "@t3tools/client-runtime/state/thread-list";
+import {
+  decodeThreadDocumentPreferencesByKey,
+  type ThreadDocumentPreferences,
+} from "@t3tools/client-runtime/state/thread-documents";
 import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import { IssueInvolvement, IssueListSort, IssueListState } from "@t3tools/contracts/issue";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
@@ -213,6 +217,7 @@ export interface Preferences {
   /** Thread groups collapsed or expanded away from how their section starts. */
   readonly threadListToggledGroups?: readonly string[];
   readonly threadListFilters?: ThreadListFilters;
+  readonly threadDocumentPreferences?: Readonly<Record<string, ThreadDocumentPreferences>>;
   readonly threadSearchHistory?: ReadonlyArray<string>;
   readonly pullRequestListFilters?: PullRequestListPreferences;
   readonly workspaceSelections?: WorkspaceSelections;
@@ -329,6 +334,7 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     threadListCollapsedProjectFolders?: readonly string[];
     threadListToggledGroups?: readonly string[];
     threadListFilters?: ThreadListFilters;
+    threadDocumentPreferences?: Preferences["threadDocumentPreferences"];
     threadSearchHistory?: ReadonlyArray<string>;
     pullRequestListFilters?: PullRequestListPreferences;
     workspaceSelections?: WorkspaceSelections;
@@ -583,6 +589,12 @@ function sanitizePreferences(parsed: Preferences): Preferences {
   }
   if (isThreadListFilters(parsed.threadListFilters)) {
     preferences.threadListFilters = parsed.threadListFilters;
+  }
+  const threadDocumentPreferences = decodeThreadDocumentPreferencesByKey(
+    parsed.threadDocumentPreferences,
+  );
+  if (Option.isSome(threadDocumentPreferences)) {
+    preferences.threadDocumentPreferences = threadDocumentPreferences.value;
   }
   if (Array.isArray(parsed.threadSearchHistory)) {
     preferences.threadSearchHistory = readSearchQueryHistory(parsed.threadSearchHistory);

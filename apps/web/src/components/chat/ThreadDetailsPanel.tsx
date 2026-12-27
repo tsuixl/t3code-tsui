@@ -3,7 +3,7 @@ import type { EditorId } from "@t3tools/contracts/editor";
 import type { ResolvedKeybindingsConfig } from "@t3tools/contracts/keybindings";
 import type { ProjectScript } from "@t3tools/contracts/project";
 
-import { scopeProjectRef } from "@t3tools/client-runtime/environment";
+import { scopedThreadKey, scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
 
 import type { ComposerThreadTarget, DraftId } from "../../composerDraftStore";
@@ -15,6 +15,7 @@ import ProjectScriptsControl, { type ProjectScriptActionResult } from "../Projec
 import { T } from "gt-react";
 import { useState, type ComponentProps, type ReactNode } from "react";
 import { ThreadDetailsCard } from "./ThreadDetailsCard";
+import { ThreadDetailsDocuments } from "./ThreadDetailsDocuments";
 import { OpenInPicker } from "./OpenInPicker";
 import { ThreadDetailsMachineLoad } from "./ThreadDetailsMachineLoad";
 import { ThreadAutomationsPanel } from "./ThreadAutomationsPanel";
@@ -271,6 +272,15 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
                 onAddScript={props.onAddProjectScript}
                 onUpdateScript={props.onUpdateProjectScript}
                 onDeleteScript={props.onDeleteProjectScript}
+              />
+            ) : null,
+          documents:
+            visible.documents && props.isServerThread && !props.draftId ? (
+              <ThreadDetailsDocuments
+                key={scopedThreadKey(activeThreadRef)}
+                threadRef={activeThreadRef}
+                cwd={props.gitCwd}
+                compact={density !== "full"}
               />
             ) : null,
           branch:

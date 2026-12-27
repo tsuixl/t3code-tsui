@@ -1,11 +1,16 @@
 import { useAtomValue } from "@effect/atom-react";
 import { toServerClock } from "@t3tools/client-runtime/clock";
+import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import {
   isAtomCommandInterrupted,
   runAtomCommand,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
+import {
+  setThreadDocumentState,
+  threadDocumentPlanId,
+} from "@t3tools/client-runtime/state/thread-documents";
 import { voiceMessageDuration } from "@t3tools/shared/speech";
 import { formatMessageTimestamp } from "@t3tools/shared/messageTimestamp";
 import { commandNotificationLabel } from "@t3tools/shared/toolActivity";
@@ -80,12 +85,14 @@ import { copyText, openUrl } from "../../platform/native.ts";
 import type { DetailRoutes } from "../../routes.ts";
 import type { DraftAttachment } from "../../state/composerAttachments.ts";
 import { orchestrationEnvironment } from "../../state/orchestration.ts";
+import { preferencesAtom } from "../../state/preferences.ts";
 import { projectEnvironment } from "../../state/projects.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { useScheduledTaskTitle } from "../../state/server.ts";
 import { environmentThreadDetails, environmentThreadShells } from "../../state/threads.ts";
 import { Button } from "../../ui/Button.tsx";
 import { Icon } from "../../ui/Icon.tsx";
+import { MenuOverlay } from "../../ui/MenuButton.tsx";
 import { resolveUserMessageIntentBadge } from "./userMessageIntentBadge.ts";
 import { Pressable } from "../../ui/Pressable.tsx";
 import { Shimmer } from "../../ui/Shimmer.tsx";
@@ -104,6 +111,10 @@ import { ForkButton } from "./ForkButton.tsx";
 import { GuestBubbleTint, GuestMessageName } from "./guestMessageStyle.tsx";
 import { MessageMarkdown, useThreadLinkPress } from "./MessageMarkdown.tsx";
 import { useLinkedThreadReach } from "./ThreadAgentsScreen.tsx";
+import {
+  addAttachmentToThreadDocuments,
+  updateThreadDocumentPreferences,
+} from "./threadDocumentPreferences.ts";
 import { useThreadInspectorPreviewOpener } from "./threadInspectorContext.ts";
 import {
   inlineReferencedAttachmentIds,
@@ -503,6 +514,7 @@ function UserMessageBubbleContent(props: {
   readonly citations: ReturnType<typeof collectAssistantCitations>;
   readonly bubbleAttachments: ReadonlyArray<ChatAttachment>;
   readonly inlineAttachmentIds: ReadonlySet<string>;
+  readonly onAddDocumentAttachment?: ((attachmentId: string) => void) | undefined;
   readonly bubbleViews: Map<string, NativeView>;
   readonly mediaWidth: number;
   readonly markdown: string | null;
@@ -578,6 +590,7 @@ function UserMessageBubbleContent(props: {
             }
             cornerRadius={14}
             background={colorWithAlpha(theme.userBubbleForeground, 0x26 / 255)}
+            onAddToDocuments={props.onAddDocumentAttachment}
           />
         ) : (
           <AttachmentFileCard
@@ -585,6 +598,7 @@ function UserMessageBubbleContent(props: {
             threadRef={props.threadRef}
             attachment={attachment}
             maxWidth={props.mediaWidth - 28}
+            onAddToDocuments={props.onAddDocumentAttachment}
           />
         ),
       )}
@@ -833,6 +847,11 @@ const UserMessage = memo(function UserMessage(props: {
   // Null for text that markdown would draw the same, which keeps its plain text node.
   const markdown = text.length > 0 ? userMessageMarkdown(body.text, shown) : null;
   const attachments = message.attachments ?? [];
+  const addDocumentAttachment =
+    message.projectedItem?.item.type === "user_message" && message.visibility === "local"
+      ? (attachmentId: string) =>
+          addAttachmentToThreadDocuments(scopedThreadKey(threadRef), attachmentId)
+      : undefined;
   // apps/mobile: media stands above the bubble, and a message of only files is file cards.
   const standaloneMedia =
     presentation.attribution !== "agent" && presentation.attribution !== "guest";
@@ -880,7 +899,12 @@ const UserMessage = memo(function UserMessage(props: {
           </Text>
         ) : null}
         {media.length > 0 ? (
-          <UserMessageMedia threadRef={threadRef} attachments={media} maxWidth={mediaWidth} />
+          <UserMessageMedia
+            threadRef={threadRef}
+            attachments={media}
+            maxWidth={mediaWidth}
+            onAddToDocuments={addDocumentAttachment}
+          />
         ) : null}
         {fileCards?.map((attachment) => (
           <AttachmentFileCard
@@ -888,6 +912,7 @@ const UserMessage = memo(function UserMessage(props: {
             threadRef={threadRef}
             attachment={attachment}
             maxWidth={mediaWidth}
+            onAddToDocuments={addDocumentAttachment}
             download
           />
         ))}
@@ -933,6 +958,7 @@ const UserMessage = memo(function UserMessage(props: {
               citations={citations}
               bubbleAttachments={bubbleAttachments}
               inlineAttachmentIds={inlineAttachmentIds}
+              onAddDocumentAttachment={addDocumentAttachment}
               bubbleViews={bubbleViews}
               mediaWidth={mediaWidth}
               markdown={markdown}
@@ -1835,11 +1861,24 @@ const WorkRow = memo(function WorkRow(props: {
   );
 });
 
-function ProposedPlan(props: { readonly planId: string; readonly markdown: string }) {
+function ProposedPlan(props: {
+  readonly itemId: string;
+  readonly planId: string;
+  readonly markdown: string;
+  readonly local: boolean;
+}) {
   const theme = useTheme();
   const m = useMessages();
   const { threadRef, workspaceRoot, canQuote, onQuote } = useActions();
-  const onCite = useCiteSelection(MessageId.make(props.planId));
+  const onCite = useCiteSelection(MessageId.make(props.itemId));
+  const documentId = threadDocumentPlanId(props.planId);
+  const threadKey = scopedThreadKey(threadRef);
+  const removedFromDocuments = useAtomValue(
+    preferencesAtom,
+    (preferences) =>
+      props.local &&
+      preferences.threadDocumentPreferences[threadKey]?.removed.includes(documentId) === true,
+  );
   const canWrite = useAtomValue(
     projectEnvironment.writeFile.permissionAtom(threadRef.environmentId),
   );
@@ -1895,7 +1934,7 @@ function ProposedPlan(props: { readonly planId: string; readonly markdown: strin
                 openQuoteAssistantMessageSheet({
                   environmentId: threadRef.environmentId,
                   threadId: threadRef.threadId,
-                  messageId: MessageId.make(props.planId),
+                  messageId: MessageId.make(props.itemId),
                   markdown: stripDisplayedPlanMarkdown(props.markdown),
                   onCite: onQuote,
                 })
@@ -1905,6 +1944,30 @@ function ProposedPlan(props: { readonly planId: string; readonly markdown: strin
             >
               <Icon name="text.bubble" size={13} color={theme.iconSubtle} />
             </Pressable>
+          ) : null}
+          {removedFromDocuments ? (
+            <View layout={COPY_LAYOUT_30}>
+              <Icon name="ellipsis" size={13} color={theme.iconSubtle} />
+              <MenuOverlay
+                accessibilityTitle={m(msg("Plan actions"))}
+                items={[
+                  {
+                    id: "add-to-documents",
+                    title: m(msg("Add to documents")),
+                    systemImage: "plus.circle",
+                    group: "",
+                    on: false,
+                  },
+                ]}
+                onSelect={(id) => {
+                  if (id === "add-to-documents") {
+                    updateThreadDocumentPreferences(threadKey, (current) =>
+                      setThreadDocumentState(current, documentId, "normal", workspaceRoot),
+                    );
+                  }
+                }}
+              />
+            </View>
           ) : null}
         </View>
         <MessageMarkdown
@@ -2075,8 +2138,16 @@ const ActivityGroup = memo(function ActivityGroup(props: {
       />
     );
   }
-  if (item.type === "proposed_plan")
-    return <ProposedPlan planId={item.id} markdown={item.markdown} />;
+  if (item.type === "proposed_plan") {
+    return (
+      <ProposedPlan
+        itemId={item.id}
+        planId={item.planId}
+        markdown={item.markdown}
+        local={first.projectedItem.visibility === "local"}
+      />
+    );
+  }
   if (item.type === "subagent") {
     return <Subagents entry={entry} />;
   }

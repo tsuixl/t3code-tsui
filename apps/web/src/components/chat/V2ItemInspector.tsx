@@ -4,6 +4,7 @@ import type { ToolCallDiffTarget } from "../../diffPanelStore";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type {
+  OrchestrationV2FileChangeDetail,
   OrchestrationV2ProjectedTurnItem,
   OrchestrationV2TurnItem,
 } from "@t3tools/contracts/orchestrationV2";
@@ -19,6 +20,7 @@ import {
   turnItemOutputText,
 } from "@t3tools/client-runtime/work-log/item-detail";
 import { useFormattingLocale } from "~/i18n/I18nProvider";
+import { openContextMenuFromKeyboard } from "../../contextMenuSource";
 import { ExternalLinkIcon } from "lucide-react";
 import { memo, type ReactNode, Suspense, use } from "react";
 
@@ -46,6 +48,7 @@ import { resolveExternalWebLinkHref } from "./externalLinkContextMenu";
 import type { ExpandedImagePreview } from "./ExpandedImagePreview";
 import { ShellCommandBlock } from "./ShellCommandBlock";
 import type { TurnItemSource } from "./timelineRowContext";
+import { threadFileChangeDocumentPaths, threadFileDocumentContextMenu } from "./threadDocumentMenu";
 import {
   fileChangeInspectorPaths,
   fileReadNotFoundText,
@@ -56,6 +59,7 @@ import {
 interface V2ItemInspectorProps {
   readonly projectedItem: OrchestrationV2ProjectedTurnItem;
   readonly environmentId: EnvironmentId;
+  readonly threadRef?: ScopedThreadRef | null | undefined;
   readonly cwd?: string | undefined;
   readonly workspaceRoot?: string | undefined;
   readonly onOpenToolDiff?: ((target: ToolCallDiffTarget) => void) | undefined;
@@ -387,10 +391,19 @@ export const V2ItemInspector = memo(function V2ItemInspector(props: V2ItemInspec
   const item = fetched.item;
   const filePaths =
     item.type === "file_change" ? fileChangeInspectorPaths(item, props.workspaceRoot) : null;
+  const fileChange = item.type === "file_change" ? { ...props.projectedItem, item } : undefined;
+  const fileMenu = (change?: OrchestrationV2FileChangeDetail) =>
+    threadFileDocumentContextMenu(
+      props.threadRef,
+      props.workspaceRoot,
+      threadFileChangeDocumentPaths(fileChange, props.threadRef, change),
+      m,
+    );
   const showFileChangeCounts =
     item.type === "file_change" && (item.additions !== undefined || item.deletions !== undefined);
   const rowNamesFile =
     filePaths?.filePath != null && labelNamesFile(props.rowLabel ?? "", filePaths.filePath);
+  const singleFileMenu = filePaths?.filePath ? fileMenu() : undefined;
   const fileSearchFailure = item.type === "file_search" ? fileSearchFailureText(item) : null;
   const outputState = fetched.output;
   const showsOutputStatus =
@@ -455,15 +468,31 @@ export const V2ItemInspector = memo(function V2ItemInspector(props: V2ItemInspec
         <div className="space-y-1">
           {filePaths.lines.length > 0 ? (
             <ul className={cn("space-y-1 text-foreground", monoClassName)}>
-              {filePaths.lines.map(({ key, text }) => (
-                <li key={key}>{text}</li>
-              ))}
+              {filePaths.lines.map(({ key, text }, index) => {
+                const change = item.changes?.[index];
+                const menu = change ? fileMenu(change) : undefined;
+                return (
+                  <li
+                    key={key}
+                    tabIndex={menu ? 0 : undefined}
+                    onContextMenu={menu}
+                    onKeyDown={menu ? openContextMenuFromKeyboard : undefined}
+                  >
+                    {text}
+                  </li>
+                );
+              })}
             </ul>
           ) : null}
           {/* Skipped only when the row's label names the file and the panel shows something else. */}
           {filePaths.filePath &&
           !(rowNamesFile && (showFileChangeCounts || props.onOpenToolDiff)) ? (
-            <div className={cn("wrap-anywhere text-foreground", monoClassName)}>
+            <div
+              className={cn("wrap-anywhere text-foreground", monoClassName)}
+              tabIndex={singleFileMenu ? 0 : undefined}
+              onContextMenu={singleFileMenu}
+              onKeyDown={singleFileMenu ? openContextMenuFromKeyboard : undefined}
+            >
               {filePaths.filePath}
             </div>
           ) : null}

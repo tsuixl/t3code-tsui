@@ -2,9 +2,16 @@ import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { PullRequestContextMetadata } from "@t3tools/contracts/composerContext";
 import { useGT } from "gt-react";
 import { CircleDashedIcon, FilmIcon, ImageIcon, PaperclipIcon, RefreshCwIcon } from "lucide-react";
-import { type ComponentProps, type CSSProperties, type MouseEvent, type ReactNode } from "react";
+import {
+  type ComponentProps,
+  type CSSProperties,
+  type MouseEvent,
+  type MouseEventHandler,
+  type ReactNode,
+} from "react";
 
 import { PULL_REQUEST_STATE_PRESENTATION } from "~/components/pullRequest/pullRequestIcons";
+import { openContextMenuFromKeyboard } from "~/contextMenuSource";
 import type { PullRequestContextDisplayState } from "~/lib/composerContextRecords";
 import { middleTruncateAttachmentName } from "./composerInlineChip";
 import { PullRequestContextDetails } from "./PullRequestContextDetails";
@@ -195,6 +202,7 @@ export function FileChip(props: {
   disabled?: boolean;
   error?: boolean;
   unresolved?: boolean;
+  onContextMenu?: MouseEventHandler<HTMLElement> | undefined;
   onOpen?: (() => void) | undefined;
 }) {
   const state = props.unresolved
@@ -221,6 +229,8 @@ export function FileChip(props: {
     "aria-label": [props.accessibleLabel, props.suffix].filter(Boolean).join(", "),
     "data-markdown-copy": props.copyMarkdown,
     "data-context-unresolved": props.unresolved ? "true" : undefined,
+    onContextMenu: props.onContextMenu,
+    onKeyDown: props.onContextMenu ? openContextMenuFromKeyboard : undefined,
   } as const;
   return (
     <SharedTooltipTrigger

@@ -23,12 +23,14 @@ import type { EnvironmentProject } from "./models.ts";
 import {
   createAtomCommandScheduler,
   createEnvironmentCommand,
+  createEnvironmentQueryAtomFamily,
   createEnvironmentRpcCommand,
   createEnvironmentRpcQueryAtomFamily,
 } from "./runtime.ts";
 import { createProject, deleteProject, updateProject } from "../operations/commands.ts";
 import type { EnvironmentRegistry } from "../connection/registry.ts";
 import { createFileMetadataAtoms } from "./fileMetadata.ts";
+import { readThreadDocumentFileStatus } from "./threadDocumentFileStatus.ts";
 import { normalizeProjectPathForComparison, resolveWorkspaceFilePath } from "@t3tools/shared/path";
 
 export type {
@@ -148,6 +150,12 @@ export function createProjectEnvironmentAtoms<R, E>(
   return {
     fileMetadata: fileMetadata.metadata,
     fileMetadataThread: fileMetadata.retainThread,
+    threadDocumentFileStatus: createEnvironmentQueryAtomFamily(runtime, {
+      label: "environment-data:projects:thread-document-file-status",
+      staleTimeMs: 0,
+      idleTtlMs: 0,
+      execute: readThreadDocumentFileStatus,
+    }),
     invalidateFileMetadata: createEnvironmentCommand(runtime, {
       label: "environment-data:filesystem:invalidate-metadata",
       execute: (input: { paths: ReadonlyArray<string> }, registry, environmentId) =>

@@ -106,6 +106,11 @@ import { KeyboardAwareLegendList } from "@legendapp/list/keyboard";
 import { KeyboardController } from "react-native-keyboard-controller";
 import { useViewabilityAmount, type LegendListRef } from "@legendapp/list/react-native";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import {
+  addThreadDocumentAttachment,
+  addThreadDocumentFile,
+  threadDocumentFilePath,
+} from "@t3tools/client-runtime/state/thread-documents";
 import type { HandoffEndpoints } from "@t3tools/client-runtime/handoff";
 import {
   IDLE_COMPACTING_LABELS,
@@ -429,6 +434,7 @@ import {
   resolveFileChipTarget,
   type FileChipTarget,
 } from "./fileChipMenu";
+import { useUpdateThreadDocumentPreferences } from "./useThreadDocumentsMenu";
 import {
   findLatestTurnChangingFile,
   type ThreadCheckpointSummary,
@@ -703,6 +709,7 @@ function MessageImage(props: {
   readonly accessibilityLabel: string;
   readonly handoff?: SentImageHandoff;
   readonly onPress: () => void;
+  readonly onLongPress?: (() => void) | undefined;
   readonly onLoad?: (size: { readonly width: number; readonly height: number }) => void;
   readonly onError?: () => void;
 }) {
@@ -726,6 +733,7 @@ function MessageImage(props: {
       accessibilityRole="imagebutton"
       accessibilityLabel={props.accessibilityLabel}
       onPress={props.onPress}
+      onLongPress={props.onLongPress}
       style={[
         imageStyle,
         { overflow: "hidden" },
@@ -767,8 +775,10 @@ function MessageAttachmentImage(props: {
   readonly handoff?: SentImageHandoff;
   readonly onImageLoad?: (image: SentImageHandoff) => void;
   readonly onPressPreview: (source: FilePreviewSource) => void;
+  readonly onAddToDocuments?: ((attachmentId: string) => void) | undefined;
 }) {
   const gt = useGT();
+  const messages = useMessages();
   const withGallery = useFilePreviewGallery();
   const previewSource = remoteAttachmentImageSource(props.environmentId, props.attachmentId, props);
   const { resource } = previewSource;
@@ -777,6 +787,7 @@ function MessageAttachmentImage(props: {
   const refreshAssetUrl = useRefreshAssetUrl(props.environmentId, resource);
   const retriedImage = useRef(false);
   const { handoff } = props;
+  const addToDocuments = props.onAddToDocuments;
   const source =
     uri !== null
       ? assetImageSource(props.environmentId, resource, uri)
@@ -812,6 +823,18 @@ function MessageAttachmentImage(props: {
         accessibilityLabel={gt`Open ${{ name: props.name }}`}
         {...handoffProps(handoff)}
         onPress={() => props.onPressPreview(withGallery({ ...previewSource, sourceIdentifier }))}
+        onLongPress={
+          addToDocuments === undefined
+            ? undefined
+            : () => {
+                void Dialog.choose(props.name, [
+                  {
+                    text: messages(msg("Add to documents")),
+                    onPress: () => addToDocuments(props.attachmentId),
+                  },
+                ]);
+              }
+        }
         onLoad={(size) => {
           retriedImage.current = false;
           if (handoff)
@@ -849,6 +872,7 @@ function MessageAttachmentFile(props: {
   readonly onPlaybackStart: () => void;
   readonly standaloneFile?: boolean;
   readonly available?: boolean;
+  readonly onAddToDocuments?: ((attachmentId: string) => void) | undefined;
 }) {
   const gt = useGT();
   const messages = useMessages();
@@ -934,6 +958,18 @@ function MessageAttachmentFile(props: {
       finish(null);
     })();
   };
+  const showFileActions = () => {
+    const share = () => shareFile(sourceIdentifier);
+    const addToDocuments = props.onAddToDocuments;
+    if (addToDocuments === undefined) {
+      share();
+      return;
+    }
+    void Dialog.choose(attachment.name, [
+      { text: messages(msg("Add to documents")), onPress: () => addToDocuments(attachment.id) },
+      { text: messages(msg("Save or share")), onPress: share },
+    ]);
+  };
 
   const openAttachment = () =>
     isPdf
@@ -980,7 +1016,7 @@ function MessageAttachmentFile(props: {
           voiceDuration={voiceMessageDuration(attachment)}
           onOpen={openAttachment}
           onPlaybackStart={props.onPlaybackStart}
-          onLongPress={() => shareFile(sourceIdentifier)}
+          onLongPress={showFileActions}
         />
       </PresentationSource>
     );
@@ -1012,7 +1048,7 @@ function MessageAttachmentFile(props: {
           accessibilityState={{ disabled, busy: opening }}
           disabled={disabled}
           className="min-w-0 flex-1 flex-row items-center gap-3 p-3 active:bg-subtle"
-          onLongPress={() => shareFile(sourceIdentifier)}
+          onLongPress={showFileActions}
           onPress={openAttachment}
         >
           <View className="h-12 w-10 shrink-0 items-center justify-center rounded-lg bg-subtle">
@@ -1064,6 +1100,7 @@ function UserMessageMedia(props: {
   readonly maxWidth: number;
   readonly onPressPreview: (source: FilePreviewSource) => void;
   readonly onPlaybackStart: () => void;
+  readonly onAddToDocuments?: ((attachmentId: string) => void) | undefined;
 }) {
   const attachments = [...props.pendingAttachments, ...props.attachments];
   const collage = attachments.length > 1 && attachments.every(isImageAttachment);
@@ -1130,6 +1167,7 @@ function UserMessageMedia(props: {
           {...imageProps(props.pendingAttachments.length + index)}
           {...handoffProps(sentImageHandoff(props.messageId, index))}
           onPressPreview={props.onPressPreview}
+          onAddToDocuments={isFileAttachment(attachment) ? props.onAddToDocuments : undefined}
         />
       ) : isFileAttachment(attachment) ? (
         <UserMessageVideo
@@ -2376,6 +2414,7 @@ function renderFeedEntry(
     readonly onToggleTurnFold: (runId: RunId) => void;
     readonly onPressPreview: (source: FilePreviewSource) => void;
     readonly onPlaybackStart: () => void;
+    readonly onAddDocumentAttachment: ((attachmentId: string) => void) | undefined;
     readonly markdownLinkHandlers: MarkdownLinkHandlers;
     readonly renderMarkdownImage: MarkdownImageRenderer;
     readonly renderViewedImage: ViewedImageRenderer;
@@ -2718,6 +2757,10 @@ function renderFeedEntry(
     const styles = isUser ? markdownStyles.user : markdownStyles.assistant;
     const attachments = message.attachments ?? [];
     const pendingAttachments = entry.pendingMessage?.attachments ?? [];
+    const addDocumentAttachment =
+      message.projectedItem?.item.type === "user_message" && message.visibility === "local"
+        ? props.onAddDocumentAttachment
+        : undefined;
     const renderedText = isUser
       ? withoutVoiceReferences(
           presentation.text,
@@ -2929,6 +2972,7 @@ function renderFeedEntry(
                 maxWidth={props.userBubbleMaxWidth}
                 onPressPreview={props.onPressPreview}
                 onPlaybackStart={props.onPlaybackStart}
+                onAddToDocuments={addDocumentAttachment}
               />
             </View>
           ) : null}
@@ -2955,6 +2999,7 @@ function renderFeedEntry(
                     }
                     onPressPreview={props.onPressPreview}
                     onPlaybackStart={props.onPlaybackStart}
+                    onAddToDocuments={attachments.length > 0 ? addDocumentAttachment : undefined}
                     standaloneFile
                   />
                 );
@@ -3062,6 +3107,9 @@ function renderFeedEntry(
                                 : "aspect-[1.3] w-full rounded-[14px] bg-user-bubble-foreground/15"
                             }
                             onPressPreview={props.onPressPreview}
+                            onAddToDocuments={
+                              isFileAttachment(attachment) ? addDocumentAttachment : undefined
+                            }
                           />
                         ) : isFileAttachment(attachment) ? (
                           <MessageAttachmentFile
@@ -3070,6 +3118,7 @@ function renderFeedEntry(
                             attachment={attachment}
                             onPressPreview={props.onPressPreview}
                             onPlaybackStart={props.onPlaybackStart}
+                            onAddToDocuments={addDocumentAttachment}
                           />
                         ) : (
                           <MessageAttachmentUnknown key={attachment.id} name={attachment.name} />
@@ -3106,6 +3155,8 @@ function renderFeedEntry(
                           renderImage={props.renderMarkdownImage}
                           onCancelPendingWorkRowCopy={props.onCancelPendingWorkRowCopy}
                           reply={message.projectedItem}
+                          documentAttachments={attachments}
+                          onAddDocumentAttachment={addDocumentAttachment}
                         />
                       </CollapsibleUserMessageBody>
                     </MarkdownImageAvailableWidthContext>
@@ -3260,6 +3311,8 @@ type UserMessageContentProps = {
   readonly onCancelPendingWorkRowCopy: () => void;
   /** The message's own item: inherited history belongs to the thread it came from. */
   readonly reply?: MarkdownLinkReply | undefined;
+  readonly documentAttachments?: ReadonlyArray<ChatAttachment>;
+  readonly onAddDocumentAttachment?: ((attachmentId: string) => void) | undefined;
 };
 
 function FileQuotePreview({ record }: { readonly record: ReviewCommentContextRecord }) {
@@ -3312,6 +3365,22 @@ function UserMessageContent(props: UserMessageContentProps) {
   );
   const threadIcons = useThreadChipIcons(props.environmentId, liveText, props.context?.records);
   const checkpoints = useFileLinkCheckpoints(props.text, props.linkHandlers, props.reply);
+  const addAttachmentAction = (
+    record: OrchestrationMessageContext["records"][number] | undefined,
+  ) => {
+    const addToDocuments = props.onAddDocumentAttachment;
+    if (
+      addToDocuments === undefined ||
+      record?.kind !== "file" ||
+      !("attachmentId" in record) ||
+      !props.documentAttachments?.some(
+        (attachment) => attachment.type === "file" && attachment.id === record.attachmentId,
+      )
+    ) {
+      return undefined;
+    }
+    return () => addToDocuments(record.attachmentId);
+  };
   const displayLabel = (label: string, contextId: string) => {
     const record = props.context?.records.find((item) => item.contextId === contextId);
     return record?.kind === "review-comment" && "rangeLabel" in record
@@ -3387,6 +3456,9 @@ function UserMessageContent(props: UserMessageContentProps) {
               actions: [
                 { id: "open-context", title: gt`Open context` },
                 { id: "copy-context", title: gt`Copy context`, disabled: !record },
+                ...(addAttachmentAction(record)
+                  ? [{ id: "add-to-documents", title: messages(msg("Add to documents")) }]
+                  : []),
               ],
             };
           },
@@ -3398,6 +3470,10 @@ function UserMessageContent(props: UserMessageContentProps) {
             const record = props.context?.records.find(
               (item) => item.contextId === reference.contextId,
             );
+            if (actionId === "add-to-documents") {
+              addAttachmentAction(record)?.();
+              return;
+            }
             if (actionId === "copy-context" && record) {
               props.onCancelPendingWorkRowCopy();
               void writeComposerContextClipboard(
@@ -3816,6 +3892,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     props.environmentId,
     props.threadId,
     props.contentPresentation.kind,
+    props.workspaceRoot,
   ]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- A scope change (thread or presentation) aborts pending link lookups and copy detail fetches opened from the old scope.
   useLayoutEffect(
@@ -4241,6 +4318,72 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     workspaceRoot: props.workspaceRoot ?? null,
   });
   const { detailRef } = props;
+  const documentThreadKey =
+    detailRef === null ? "" : scopedThreadKey(detailRef.environmentId, detailRef.threadId);
+  const updateDocuments = useUpdateThreadDocumentPreferences(documentThreadKey);
+  const addDocumentAttachment = useStableCallback((threadKey: string, attachmentId: string) => {
+    if (threadKey !== documentThreadKey || props.contentPresentation.kind !== "ready") return;
+    updateDocuments((current) => addThreadDocumentAttachment(current, attachmentId));
+  });
+  const documentFilePath = (href: string, target: FileChipTarget) => {
+    const cwd = props.workspaceRoot;
+    if (
+      !cwd ||
+      detailRef === null ||
+      props.contentPresentation.kind !== "ready" ||
+      !readEnvironmentScope(props.environmentId, AuthFilesystemReadScope)
+    ) {
+      return null;
+    }
+    const link = resolveMarkdownLinkPresentation(href);
+    if (link.kind !== "file") return null;
+    const path = /^~[/\\]/.test(link.path) ? target.fullPath : link.path;
+    return path === undefined ? null : threadDocumentFilePath(path, cwd);
+  };
+  const addFileDocument = async (
+    href: string,
+    target: FileChipTarget,
+    reply: MarkdownLinkReply | undefined,
+  ) => {
+    const cwd = props.workspaceRoot;
+    const relative = documentFilePath(href, target);
+    if (!cwd || relative === null) return;
+    markdownLinkRequest.current?.abort();
+    const request = new AbortController();
+    markdownLinkRequest.current = request;
+    const metadataOf = (path: string) =>
+      executeAtomQuery(
+        appAtomRegistry,
+        projectEnvironment.fileMetadata({
+          environmentId: props.environmentId,
+          input: { path: resolveWorkspaceFilePath(cwd, path) },
+        }),
+        { signal: request.signal, reportFailure: false, reportDefect: false },
+      );
+    let path = relative;
+    let metadata = await metadataOf(path);
+    if (!request.signal.aborted && metadata._tag === "Success" && metadata.value === null) {
+      const link = resolveMarkdownLinkPresentation(href);
+      if (link.kind !== "file") return;
+      const found = await findFileLinkTarget(
+        link.path,
+        target.fullPath ?? path,
+        request.signal,
+        reply,
+      );
+      const resolved = threadDocumentFilePath(found, cwd);
+      if (!request.signal.aborted && resolved !== null && resolved !== path) {
+        path = resolved;
+        metadata = await metadataOf(path);
+      }
+    }
+    if (request.signal.aborted) return;
+    if (metadata._tag === "Success" && metadata.value?.kind === "file") {
+      updateDocuments((current) => addThreadDocumentFile(current, path, cwd));
+    } else {
+      Dialog.alert(m(msg("Could not add file to documents")));
+    }
+  };
   const markdownLinkHandlers: MarkdownLinkHandlers = {
     fileEmbedLabel: (href, standalone) =>
       markdownFileEmbedLabel(
@@ -4307,6 +4450,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             m,
             mediaLibraryKind,
             latestTurnChangingFile(target, diffThreadRef(reply), checkpoints) !== null,
+            documentFilePath(href, target) !== null,
           )
         : undefined;
     },
@@ -4347,6 +4491,9 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
       const target = resolveFileChipTarget(href, props.workspaceRoot, readHomeDirectory());
       if (!target) return;
       switch (actionId) {
+        case "add-to-documents":
+          void addFileDocument(href, target, reply);
+          return;
         case "copy-full-path":
         case "copy-relative-path": {
           const presentation = resolveMarkdownLinkPresentation(href);
@@ -5497,6 +5644,10 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             onToggleTurnFold,
             onPressPreview,
             onPlaybackStart: onInlinePlaybackStart,
+            onAddDocumentAttachment:
+              detailRef !== null && props.contentPresentation.kind === "ready"
+                ? (attachmentId) => addDocumentAttachment(documentThreadKey, attachmentId)
+                : undefined,
             markdownLinkHandlers,
             renderMarkdownImage,
             renderViewedImage,

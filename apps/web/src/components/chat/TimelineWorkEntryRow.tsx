@@ -40,6 +40,7 @@ import {
   workLogEntryIsToolLike,
 } from "../../session-logic";
 import ChatMarkdown from "../ChatMarkdown";
+import { openContextMenuFromKeyboard } from "../../contextMenuSource";
 import { ChatMarkdownAssetImage } from "./ChatMarkdownMedia";
 import type { ExpandedImagePreview } from "./ExpandedImagePreview";
 import { findRevealRef } from "./markdownFindContext";
@@ -96,6 +97,7 @@ import {
   thoughtPreviewMarkdown,
 } from "./TimelineWorkEntryRow.logic";
 import { inspectorHasDetail, inspectorRepeatsLabel } from "./V2ItemInspector.logic";
+import { threadFileChangeDocumentPaths, threadFileDocumentContextMenu } from "./threadDocumentMenu";
 
 const NO_TARGET = Atom.make(null);
 
@@ -722,20 +724,30 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
       onOpenThread={ctx.onOpenThread}
     />
   );
-  const rowToggleProps = canExpandProjectedItem
-    ? {
-        role: "button" as const,
-        tabIndex: 0 as const,
-        "aria-label": accessibleDisplayText,
-        "aria-expanded": expanded,
-        onKeyDown: (e: KeyboardEvent<HTMLDivElement>) => {
-          if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) {
-            e.preventDefault();
-            toggleExpanded();
-          }
-        },
-      }
-    : undefined;
+  const documentMenu = threadFileDocumentContextMenu(
+    threadRef,
+    workspaceRoot,
+    threadFileChangeDocumentPaths(workEntry.projectedItem, threadRef),
+    m,
+  );
+  const rowToggleProps =
+    canExpandProjectedItem || documentMenu
+      ? {
+          role: canExpandProjectedItem ? ("button" as const) : undefined,
+          tabIndex: 0 as const,
+          "aria-label": accessibleDisplayText,
+          "aria-expanded": canExpandProjectedItem ? expanded : undefined,
+          onContextMenu: documentMenu,
+          onKeyDown: (e: KeyboardEvent<HTMLDivElement>) => {
+            if (e.target !== e.currentTarget) return;
+            if (documentMenu) openContextMenuFromKeyboard(e);
+            if (canExpandProjectedItem && (e.key === "Enter" || e.key === " ")) {
+              e.preventDefault();
+              toggleExpanded();
+            }
+          },
+        }
+      : undefined;
 
   return (
     <WorkLogRow
@@ -956,6 +968,7 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
             <V2ItemInspector
               projectedItem={workEntry.projectedItem}
               environmentId={ctx.activeThreadEnvironmentId}
+              threadRef={threadRef}
               cwd={ctx.markdownCwd}
               workspaceRoot={workspaceRoot}
               onOpenToolDiff={ctx.onOpenToolDiff}

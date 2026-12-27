@@ -24,7 +24,7 @@ import { documentChipKindForFileName } from "../../pierre-icons";
 import { ContextChip } from "../ContextChip";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { SharedTooltipTrigger, useSharedTooltip, withSharedTooltip } from "../ui/shared-tooltip";
-import { MarkdownLinkContext } from "./ChatMarkdownMedia";
+import { MarkdownLinkContext, threadPanelRoot } from "./ChatMarkdownMedia";
 import { FileTagChipContent } from "./FileTagChip";
 import {
   hasMarkdownFilePrimaryAction,
@@ -35,6 +35,12 @@ import { reportMarkdownActionFailure } from "./markdownActionFailure";
 import { WorkspaceEntryTooltip } from "./WorkspaceEntryIcon";
 import { focusedClipboard } from "../../threadPopoutStore";
 import { writeTextToClipboard } from "../../hooks/useCopyToClipboard";
+import {
+  ADD_TO_DOCUMENTS,
+  resolveThreadDocumentFiles,
+  threadFileMenuPosition,
+  validateAndAddThreadDocumentFile,
+} from "./threadDocumentMenu";
 
 interface MarkdownFileLinkProps {
   environmentId: EnvironmentId | null;
@@ -269,6 +275,11 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
     try {
       const copyItems = markdownFileCopyMenuItems({ targetPath, workspaceRelativePath }, m);
       const openInDiff = resolveOpenInDiff?.() ?? null;
+      const documentCwd = threadRef ? threadPanelRoot(threadRef) : undefined;
+      const [documentPath] =
+        threadRef && documentCwd && !isDirectory && !isAppBundle
+          ? resolveThreadDocumentFiles(threadRef, documentCwd, [iconPath])
+          : [];
       const clicked = await api.contextMenu.show(
         [
           ...(onOpenMedia ? ([{ id: "preview-media", label: gt`Preview media` }] as const) : []),
@@ -285,6 +296,9 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
             : []),
           ...(onCopyFile && !isDirectory
             ? ([{ id: "copy-file", label: gt`Copy file` }] as const)
+            : []),
+          ...(documentPath !== undefined
+            ? ([{ id: "add-to-documents", label: m(ADD_TO_DOCUMENTS) }] as const)
             : []),
           ...copyItems.map(({ id, label }) => ({ id, label })),
         ] as const,
@@ -320,6 +334,15 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
         onCopyFile?.();
         return;
       }
+      if (
+        clicked === "add-to-documents" &&
+        threadRef &&
+        documentCwd &&
+        documentPath !== undefined
+      ) {
+        await validateAndAddThreadDocumentFile(threadRef, documentCwd, documentPath, m);
+        return;
+      }
       if (clicked === "copy-relative" || clicked === "copy-full") {
         handleCopy(
           () =>
@@ -340,14 +363,7 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
   const handleContextMenu = (event: ReactMouseEvent<HTMLElement>) => {
     event.preventDefault();
     event.stopPropagation();
-    const position =
-      event.clientX === 0 && event.clientY === 0
-        ? (() => {
-            const bounds = event.currentTarget.getBoundingClientRect();
-            return { x: bounds.left, y: bounds.bottom };
-          })()
-        : { x: event.clientX, y: event.clientY };
-    void showFileContextMenu(position, contextMenuSourceOf(event));
+    void showFileContextMenu(threadFileMenuPosition(event), contextMenuSourceOf(event));
   };
 
   const canOpenInEditor = onOpen !== undefined;

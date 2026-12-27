@@ -1,5 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
+import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import type { AssetResource } from "@t3tools/contracts/assets";
+import { AuthFilesystemReadScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type {
@@ -16,6 +18,10 @@ import {
   type ThreadCheckpointSummary,
 } from "@t3tools/client-runtime/state/thread-checkpoints";
 import { executeAtomQuery } from "@t3tools/client-runtime/state/runtime";
+import {
+  addThreadDocumentFile,
+  threadDocumentFilePath,
+} from "@t3tools/client-runtime/state/thread-documents";
 import {
   agentDelegateWorktrees,
   agentGitDirectories,
@@ -62,7 +68,7 @@ import { projectEnvironment } from "../../state/projects.ts";
 import { readEnvironmentPreviewTunnelOff } from "../../state/preview.ts";
 import { useOptionalAtomValue } from "../../state/optionalAtom.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
-import { environmentSession, serverEnvironment } from "../../state/server.ts";
+import { environmentSession, readEnvironmentScope, serverEnvironment } from "../../state/server.ts";
 import {
   environmentProjects,
   environmentThreadDetails,
@@ -113,6 +119,7 @@ import {
   type ThreadInspectorPreviewTarget,
   useThreadInspectorPreviewOpener,
 } from "./threadInspectorContext.ts";
+import { updateThreadDocumentPreferences } from "./threadDocumentPreferences.ts";
 import { hasThreadLinks, useThreadLinkChips } from "./threadLinkChips.ts";
 import { cachedImageDimensions, displaySize, rememberImageDimensions } from "./ViewedImages.tsx";
 
@@ -519,6 +526,7 @@ const MENU_ICONS: Record<MessageLinkMenuItemId, string> = {
   "copy-relative-path": "doc.on.doc",
   "open-in-diff": "plusminus",
   "open-file": "doc.text",
+  "add-to-documents": "plus.circle",
   save: "square.and.arrow.up",
 };
 
@@ -539,6 +547,8 @@ function menuItemLabel(id: MessageLinkMenuItemId, resolve: MessageResolver): str
       return resolve(msg("Open diff"));
     case "open-file":
       return resolve(msg("Open in file viewer"));
+    case "add-to-documents":
+      return resolve(msg("Add to documents"));
     case "save":
       return resolve(msg("Save or share"));
   }
@@ -557,6 +567,57 @@ function fileLinkPaths(
     workspaceRoot,
     homeDirectory,
   );
+}
+
+function documentLinkPath(
+  target: MessageLinkTarget,
+  cwd: string,
+  homeDirectory: string | undefined,
+): string | null {
+  if (target.kind !== "file") return null;
+  const path = HOME_PATH.test(target.path)
+    ? resolvePathLinkTarget(target.path, cwd, homeDirectory)
+    : target.path;
+  return threadDocumentFilePath(path, cwd);
+}
+
+async function addLinkedFileDocument(
+  threadRef: ScopedThreadRef,
+  target: Extract<MessageLinkTarget, { kind: "file" }>,
+  reply: MessageReply | undefined,
+): Promise<void> {
+  const { environmentId } = threadRef;
+  const cwd = threadWorkspaceRoot(threadRef);
+  if (cwd === null || !readEnvironmentScope(environmentId, AuthFilesystemReadScope)) return;
+  const relative = documentLinkPath(target, cwd, environmentHomeDirectory(environmentId));
+  if (relative === null) return;
+  const metadataOf = (path: string) =>
+    executeAtomQuery(
+      appAtomRegistry,
+      projectEnvironment.fileMetadata({
+        environmentId,
+        input: { path: resolveWorkspaceFilePath(path, cwd) },
+      }),
+      { reportFailure: false, reportDefect: false },
+    );
+  let path = relative;
+  let metadata = await metadataOf(path);
+  if (metadata._tag === "Success" && metadata.value === null) {
+    const found = await startReplyFileLookup(threadRef, reply, target.path, null, cwd);
+    const resolved = found == null ? null : threadDocumentFilePath(found, cwd);
+    if (resolved !== null && resolved !== path) {
+      path = resolved;
+      metadata = await metadataOf(path);
+    }
+  }
+  if (threadWorkspaceRoot(threadRef) !== cwd) return;
+  if (metadata._tag === "Success" && metadata.value?.kind === "file") {
+    updateThreadDocumentPreferences(scopedThreadKey(threadRef), (current) =>
+      addThreadDocumentFile(current, path, cwd),
+    );
+  } else {
+    void showAlert(m(msg("Could not add file to documents")), "");
+  }
 }
 
 /**
@@ -602,6 +663,10 @@ function threadLinkMenusJson(
   const tunnelOff = readEnvironmentPreviewTunnelOff(threadRef.environmentId);
   const appOrigins = readEnvironmentAppOrigins(threadRef.environmentId);
   const homeDirectory = environmentHomeDirectory(threadRef.environmentId);
+  const canReadWorkspace =
+    directory === null &&
+    workspaceRoot !== null &&
+    readEnvironmentScope(threadRef.environmentId, AuthFilesystemReadScope);
   const menus = [];
   for (const [url, kindUrl] of urls) {
     const target = messageLinkTarget(kindUrl, tunnelOff, appOrigins);
@@ -611,6 +676,8 @@ function threadLinkMenusJson(
       paths && {
         ...paths,
         changed: latestTurnChangingLinkedFile(paths, checkpoints) !== null,
+        canAddToDocuments:
+          canReadWorkspace && documentLinkPath(target, workspaceRoot, homeDirectory) !== null,
       },
     );
     if (ids.length === 0) continue;
@@ -650,6 +717,11 @@ function runLinkMenuAction(
     case "open-on-device":
     case "open-file":
       open(url);
+      return;
+    case "add-to-documents":
+      if (directory === null && target.kind === "file") {
+        void addLinkedFileDocument(threadRef, target, reply);
+      }
       return;
     case "open-in-diff": {
       const found = latestTurnChangingLinkedFile(

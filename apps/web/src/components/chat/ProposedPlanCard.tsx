@@ -39,8 +39,18 @@ import { projectEnvironment } from "~/state/projects";
 import { useCopyToClipboard } from "~/hooks/useCopyToClipboard";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { readEnvironmentScope, useEnvironmentScope } from "~/state/session";
+import {
+  setThreadDocumentState,
+  threadDocumentPlanId,
+} from "@t3tools/client-runtime/state/thread-documents";
+import { ADD_TO_DOCUMENTS, showThreadDocumentFeedback } from "./threadDocumentMenu";
+import {
+  readThreadDocumentPreferences,
+  updateThreadDocumentPreferences,
+} from "./threadDocumentPreferences";
 
 export const ProposedPlanCard = memo(function ProposedPlanCard({
+  planId,
   planMarkdown,
   environmentId,
   threadRef,
@@ -49,6 +59,7 @@ export const ProposedPlanCard = memo(function ProposedPlanCard({
   findActive = false,
   citationSource,
 }: {
+  planId?: string;
   planMarkdown: string;
   environmentId: EnvironmentId;
   threadRef?: ScopedThreadRef | undefined;
@@ -60,6 +71,8 @@ export const ProposedPlanCard = memo(function ProposedPlanCard({
   const gt = useGT();
   const messages = useMessages();
   const [expanded, setExpanded] = useState(false);
+  const [canAddToDocuments, setCanAddToDocuments] = useState(false);
+  const documentId = planId === undefined ? null : threadDocumentPlanId(planId);
   const expandKey =
     citationSource?.request?.citation.messageId === citationSource?.messageId
       ? (citationSource?.request?.key ?? null)
@@ -117,6 +130,16 @@ export const ProposedPlanCard = memo(function ProposedPlanCard({
 
   const handleCopyPlan = () => {
     copyToClipboard(saveContents);
+  };
+
+  const addPlanToDocuments = () => {
+    if (!threadRef || documentId === null) return;
+    const changed = updateThreadDocumentPreferences(threadRef, (current) =>
+      current.removed.includes(documentId)
+        ? setThreadDocumentState(current, documentId, "normal")
+        : current,
+    );
+    if (changed) showThreadDocumentFeedback(threadRef, messages(msg("Added to documents")));
   };
 
   const openSaveDialog = () => {
@@ -196,13 +219,26 @@ export const ProposedPlanCard = memo(function ProposedPlanCard({
             {title}
           </h3>
         </div>
-        <Menu>
+        <Menu
+          onOpenChange={(open) => {
+            if (open) {
+              setCanAddToDocuments(
+                threadRef !== undefined &&
+                  documentId !== null &&
+                  readThreadDocumentPreferences(threadRef).removed.includes(documentId),
+              );
+            }
+          }}
+        >
           <MenuTrigger
             render={<Button aria-label={gt`Plan actions`} size="icon-xs" variant="outline" />}
           >
             <EllipsisIcon aria-hidden="true" className="size-4" />
           </MenuTrigger>
           <MenuPopup align="end">
+            {canAddToDocuments ? (
+              <MenuItem onClick={addPlanToDocuments}>{messages(ADD_TO_DOCUMENTS)}</MenuItem>
+            ) : null}
             <MenuItem onClick={handleCopyPlan}>
               {isCopied ? gt`Copied!` : gt`Copy to clipboard`}
             </MenuItem>

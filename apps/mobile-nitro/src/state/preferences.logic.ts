@@ -2,6 +2,10 @@ import {
   DEFAULT_THREAD_SWIPES,
   ThreadSwipePreferences,
 } from "@t3tools/client-runtime/state/thread-list";
+import {
+  decodeThreadDocumentPreferencesByKey,
+  ThreadDocumentPreferences,
+} from "@t3tools/client-runtime/state/thread-documents";
 import { ModelOptionMemory } from "@t3tools/client-runtime/model-option-memory";
 import { ReviewPromptHistory } from "@t3tools/client-runtime/app-store";
 import { HostPressureDismissal } from "@t3tools/client-runtime/host-pressure-dismissals";
@@ -237,6 +241,8 @@ const NavigationTabSchema = Schema.Literals(NAVIGATION_TAB_ORDER);
 
 const ThreadRowLayoutSchema = Schema.Record(Schema.String, Schema.Array(Schema.String));
 
+const ThreadDocumentPreferencesByKey = Schema.Record(Schema.String, ThreadDocumentPreferences);
+
 const Preferences = Schema.Struct({
   /** The client `language` setting: a locale code or "system", as apps/mobile saves it. */
   language: Schema.String,
@@ -258,6 +264,7 @@ const Preferences = Schema.Struct({
   composerEnterBehavior: ComposerEnterBehavior,
   projectGroupingMode: SidebarProjectGroupingMode,
   threadListFilters: ThreadListFilters,
+  threadDocumentPreferences: ThreadDocumentPreferencesByKey,
   /** Recent Chats searches, newest first, as apps/mobile saves them. */
   threadSearchHistory: Schema.Array(Schema.String),
   pullRequestListFilters: PullRequestListPreferences,
@@ -337,6 +344,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
   composerEnterBehavior: "send",
   projectGroupingMode: "repository",
   threadListFilters: { environmentId: null, projectKey: null },
+  threadDocumentPreferences: {},
   threadSearchHistory: [],
   pullRequestListFilters: { environmentId: null, controls: {} },
   pullRequestMergeMethod: null,
@@ -500,6 +508,10 @@ export function decodePreferences(raw: string | undefined): Preferences {
       DEFAULT_PREFERENCES.threadListFilters,
     ),
     threadSearchHistory: readSearchQueryHistory(record.threadSearchHistory),
+    threadDocumentPreferences: Option.getOrElse(
+      decodeThreadDocumentPreferencesByKey(record.threadDocumentPreferences),
+      () => DEFAULT_PREFERENCES.threadDocumentPreferences,
+    ),
     pullRequestListFilters: fieldOr(
       PullRequestListPreferences,
       record.pullRequestListFilters,

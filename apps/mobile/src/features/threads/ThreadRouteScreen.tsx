@@ -121,6 +121,7 @@ import { useSelectedThreadWorktree } from "../../state/use-selected-thread-workt
 import { useMissingWorkspace } from "./useThreadWorkspace";
 import { threadComposerErrorsAtom } from "../../state/thread-composer-error";
 import { useThreadComposerState } from "../../state/use-thread-composer-state";
+import type { ThreadDocument } from "@t3tools/client-runtime/state/thread-documents";
 import type {
   ThreadStructure,
   ThreadStructureVisibleTurnItem,
@@ -170,6 +171,8 @@ import { ThreadInspectorHeader, type ThreadInspectorPresentation } from "./threa
 import { InspectorContentScope, ThreadInspectorPreview } from "./thread-inspector-preview";
 import { useStartSideChat } from "./useStartSideChat";
 import { useThreadStatusAnnouncements } from "./useThreadStatusAnnouncements";
+import { PlanPreviewSheet } from "./PlanPreviewSheet";
+import { useThreadDocumentsMenu } from "./useThreadDocumentsMenu";
 import type { ThreadInspectorMode, ThreadInspectorTarget } from "./thread-inspector-navigation";
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
 import {
@@ -744,7 +747,9 @@ function ThreadRouteContent(
 ) {
   const gt = useGT();
   const m = useMessages();
+  const focused = useIsFocused();
   const { layout, showInspector, toggleAuxiliaryPane } = useAdaptiveWorkspaceLayout();
+  const closeInspectorSheet = use(InspectorSheetContext);
   const onReconnectEnvironment = useRetryEnvironment();
   const {
     selectedThread,
@@ -1592,7 +1597,45 @@ function ThreadRouteContent(
   const hasSubagents = useThreadHasSubagents(
     props.inspectorPresentation ? null : selectedThreadDetailRef,
   );
+  const [planPreview, setPlanPreview] = useState<{
+    readonly threadKey: string;
+    readonly document: Extract<ThreadDocument, { kind: "plan" }>;
+  } | null>(null);
+  if (planPreview !== null && planPreview.threadKey !== statusKey) {
+    setPlanPreview(null);
+  }
+  const proposedPlanLabel = gt`Proposed plan`;
+  const documentsLabel = m(msg("Documents"));
+  const documentsMenuItem = useThreadDocumentsMenu({
+    threadKey: contentPresentation.kind === "ready" ? statusKey : "",
+    threadRef: selectedThreadDetailRef,
+    cwd: selectedThreadCwd,
+    focused,
+    proposedPlanLabel,
+    onPreview: (document) => {
+      if (document.kind === "plan") {
+        setPlanPreview({ threadKey: statusKey, document });
+      } else if (document.kind === "file") {
+        handleSelectInspectorFile(document.path);
+      } else if (selectedThreadDetailRef !== null) {
+        const { environmentId, threadId } = selectedThreadDetailRef;
+        const { attachment } = document;
+        const open = () =>
+          navigation.navigate("ThreadAttachment", {
+            environmentId,
+            threadId,
+            attachmentId: attachment.id,
+            name: attachment.name,
+            mimeType: attachment.mimeType,
+            sizeBytes: String(attachment.sizeBytes),
+          });
+        if (closeInspectorSheet) closeInspectorSheet(open);
+        else open();
+      }
+    },
+  });
   const activityItems: AppBarMenuItem[] = [];
+  if (documentsMenuItem !== null) activityItems.push(documentsMenuItem);
   if (hasSubagents && !props.inspectorPresentation) {
     activityItems.push({
       id: "thread-agents",
@@ -1648,6 +1691,16 @@ function ThreadRouteContent(
   return (
     <>
       {inspectorHeader}
+      {planPreview !== null && planPreview.threadKey === statusKey ? (
+        <PlanPreviewSheet
+          key={planPreview.document.id}
+          title={
+            planPreview.document.title === proposedPlanLabel ? documentsLabel : proposedPlanLabel
+          }
+          markdown={planPreview.document.markdown}
+          onClose={() => setPlanPreview((current) => (current === planPreview ? null : current))}
+        />
+      ) : null}
       {!props.inspectorPresentation && inspectorContent ? (
         <Inspector
           // A route's own inspector (files) opens once per thread; going back keeps the user's choice.

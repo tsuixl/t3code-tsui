@@ -3,6 +3,7 @@ import { msg, T, useGT, useMessages } from "gt-react";
 import type { MessageResolver } from "~/i18n/messages";
 import { useNativeFileDrag } from "../../useNativeFileDrag";
 import { resolvePathLinkTarget } from "@t3tools/shared/fileLinks";
+import { openContextMenuFromKeyboard } from "../../contextMenuSource";
 import { documentChipKindForFileName } from "~/pierre-icons";
 import { PullRequestGlyph } from "../pullRequest/pullRequestIcons";
 import { ReadOnlySourcePreview } from "../files/AttachmentFilePreview";
@@ -17,7 +18,7 @@ import { formatAttachmentSize } from "@t3tools/client-runtime/state/attachments"
 import { fileQuotePreview } from "@t3tools/client-runtime/user-message";
 import { useRenderedAppearance } from "~/hooks/useTheme";
 import { useFormattingLocale } from "~/i18n/I18nProvider";
-import { lazy, Suspense, use, type ReactNode } from "react";
+import { lazy, Suspense, use, type MouseEventHandler, type ReactNode } from "react";
 import {
   type ChatFileAttachment,
   type ChatImageAttachment,
@@ -70,6 +71,7 @@ import { preloadChunk, trackRequiredChunkLoad } from "../../lib/chunkReloadGuard
 import { TimelineRowCtx } from "./timelineRowContext";
 import { userMessageFileLabel } from "./TimelineUserMessageRow.logic";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import { threadFileDocumentContextMenu } from "./threadDocumentMenu";
 
 const loadUserMessageReviewCommentCard = () => import("./UserMessageReviewCommentCard");
 
@@ -142,9 +144,16 @@ function UserMessageMentionChip(props: {
   copyMarkdown: string;
 }) {
   const gt = useGT();
+  const m = useMessages();
   const ctx = use(TimelineRowCtx);
   const nativeDrag = useNativeFileDrag(ctx.activeThreadEnvironmentId, () =>
     resolvePathLinkTarget(props.record.path, ctx.workspaceRoot ?? ""),
+  );
+  const documentMenu = threadFileDocumentContextMenu(
+    ctx.threadRef,
+    ctx.workspaceRoot,
+    [props.record.path],
+    m,
   );
   return (
     <SharedTooltipTrigger
@@ -155,6 +164,8 @@ function UserMessageMentionChip(props: {
           render={<button type="button" />}
           aria-label={gt`Preview ${{ name: props.record.path }}`}
           data-markdown-copy={props.copyMarkdown}
+          onContextMenu={documentMenu}
+          onKeyDown={documentMenu ? openContextMenuFromKeyboard : undefined}
           onClick={() => {
             if (ctx.threadRef)
               useRightPanelStore.getState().openFile(ctx.threadRef, props.record.path);
@@ -366,6 +377,7 @@ interface UserMessageContextRenderContext {
   annotationImage: ChatImageAttachment | null;
   attachment: ChatImageAttachment | ChatFileAttachment | null;
   copyMarkdown: string;
+  onFileContextMenu: MouseEventHandler<HTMLElement> | undefined;
   onExpandImage: (image: ChatImageAttachment) => void;
   onExpandVideo: (file: ChatFileAttachment) => void;
   onOpenFile: (file: ChatFileAttachment) => void;
@@ -502,6 +514,7 @@ const userMessageContextPresentationRegistry = createContextPresentationRegistry
                 : context.m(msg`File attachment, ${{ label }}, ${{ size }}`)
             }
             copyMarkdown={context.copyMarkdown}
+            onContextMenu={context.onFileContextMenu}
             onOpen={() =>
               isVideo ? context.onExpandVideo(attachment) : context.onOpenFile(attachment)
             }
@@ -634,6 +647,7 @@ export function UserMessageContextReferenceChip(props: {
   record: KnownComposerContextRecord | undefined;
   annotationImage: ChatImageAttachment | null;
   attachment: ChatImageAttachment | ChatFileAttachment | null;
+  onFileContextMenu?: MouseEventHandler<HTMLElement> | undefined;
   onExpandImage: (image: ChatImageAttachment) => void;
   onExpandVideo: (file: ChatFileAttachment) => void;
   onOpenFile: (file: ChatFileAttachment) => void;
@@ -650,6 +664,7 @@ export function UserMessageContextReferenceChip(props: {
     annotationImage: props.annotationImage,
     attachment: props.attachment,
     copyMarkdown,
+    onFileContextMenu: props.onFileContextMenu,
     onExpandImage: props.onExpandImage,
     onExpandVideo: props.onExpandVideo,
     onOpenFile: props.onOpenFile,

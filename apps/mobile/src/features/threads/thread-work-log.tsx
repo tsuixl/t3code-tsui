@@ -63,7 +63,7 @@ import type { ServerSettings } from "@t3tools/contracts/settings";
 import { useAtomValue } from "@effect/atom-react";
 import * as Atom from "effect/reactivity/Atom";
 import * as DateTime from "effect/DateTime";
-import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { workspacePreparationRetryRunIds } from "@t3tools/client-runtime/state/turn-item-presentation";
 import { serverEnvironment } from "../../state/server";
 import { environmentThreadDetails, threadEnvironment } from "../../state/threads";
@@ -596,12 +596,19 @@ export function ThreadWorkLog(props: ThreadWorkLogProps) {
     return null;
   }
 
-  const plan = props.activities[0]?.projectedItem.item;
+  const projected = props.activities[0]?.projectedItem;
+  const plan = projected?.item;
   if (plan?.type === "proposed_plan") {
     return (
       <ProposedPlanCard
         environmentId={props.environmentId}
         workspaceRoot={props.workspaceRoot}
+        documentThreadKey={
+          props.detailRef != null && projected?.visibility === "local"
+            ? scopedThreadKey(props.detailRef)
+            : ""
+        }
+        planId={plan.planId}
         markdown={plan.markdown}
         renderMarkdown={(text) =>
           props.renderReasoning(text, { sourceId: MessageId.make(plan.id) })

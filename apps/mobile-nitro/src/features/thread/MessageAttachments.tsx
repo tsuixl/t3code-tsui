@@ -6,7 +6,7 @@ import { imageMimeType } from "@t3tools/shared/image";
 import { voiceMessageDuration } from "@t3tools/shared/speech";
 import { videoMimeType } from "@t3tools/shared/video";
 import { msg } from "gt-i18n";
-import { useEffect, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import { type StackNavigationProp, useNavigation } from "nitro-ui-navigation";
 import { Image, Text, View } from "nitro-ui-renderer";
 import type { View as NativeView } from "nitro-ui-renderer/hybrids";
@@ -15,12 +15,13 @@ import { useFormattingLocale, useMessages } from "../../i18n/messages.ts";
 import type { DetailRoutes } from "../../routes.ts";
 import { useAssetUrlState } from "../../state/assets.ts";
 import { ActivityIndicator } from "../../ui/ActivityIndicator.tsx";
+import { ContextMenu } from "../../ui/ContextMenu.tsx";
 import { fileIconName, Icon } from "../../ui/Icon.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
 import { useAssetImageLoader } from "../../ui/assetImages.ts";
 import { colorWithAlpha, useTheme } from "../../ui/theme.ts";
 import { shareUrl } from "../../ui/uikit.ts";
-import { MediaMenu, shareMediaUrl } from "../files/FilePreviews.tsx";
+import { MediaMenu, shareMediaUrl, urlMenuItems } from "../files/FilePreviews.tsx";
 import { openAttachment } from "../files/openAttachment.ts";
 import { VideoFilePreview } from "../files/VideoFilePreview.tsx";
 import { VoiceMessage } from "./AttachmentStrip.tsx";
@@ -71,6 +72,40 @@ function useOpenAttachment(threadRef: ScopedThreadRef) {
     );
 }
 
+function AttachmentDocumentMenu(props: {
+  readonly attachment: ChatAttachment;
+  readonly onAddToDocuments: (attachmentId: string) => void;
+  readonly mediaUrl?: string;
+  readonly children: ReactNode;
+}) {
+  const m = useMessages();
+  const { attachment } = props;
+  const actions = urlMenuItems(props.mediaUrl ?? null, m, attachment);
+  return (
+    <ContextMenu
+      title={attachment.name}
+      items={[
+        {
+          id: "add-to-documents",
+          title: m(msg("Add to documents")),
+          systemImage: "plus.circle",
+        },
+        ...actions.map((action) => ({
+          id: action.id,
+          title: action.title,
+          systemImage: action.icon,
+        })),
+      ]}
+      onSelect={(id) => {
+        if (id === "add-to-documents") props.onAddToDocuments(attachment.id);
+        else actions.find((action) => action.id === id)?.onPress();
+      }}
+    >
+      {props.children}
+    </ContextMenu>
+  );
+}
+
 /**
  * A message's image. `fitWidth` draws it at its own shape up to that width, as apps/mobile does for
  * a lone image; otherwise it fills `size` (collage cells).
@@ -84,6 +119,7 @@ export function AttachmentImage(props: {
   readonly size?: { readonly width: number | undefined; readonly height: number };
   readonly cornerRadius: number;
   readonly background: string;
+  readonly onAddToDocuments?: ((attachmentId: string) => void) | undefined;
 }) {
   const { attachment, views } = props;
   const open = useOpenAttachment(props.threadRef);
@@ -130,23 +166,34 @@ export function AttachmentImage(props: {
       </View>
     );
   }
-  return (
+  const image = (
+    <Pressable onPress={() => open(attachment, props.gallery, views)}>
+      <Image
+        ref={(view: NativeView | null) => {
+          if (view === null) return;
+          views.set(attachment.id, view);
+          return () => {
+            if (views.get(attachment.id) === view) views.delete(attachment.id);
+          };
+        }}
+        image={loader}
+        resizeMode="cover"
+        layout={{ ...layout, overflow: "hidden" }}
+        style={style}
+      />
+    </Pressable>
+  );
+  return attachment.type === "file" && props.onAddToDocuments !== undefined ? (
+    <AttachmentDocumentMenu
+      attachment={attachment}
+      mediaUrl={url}
+      onAddToDocuments={props.onAddToDocuments}
+    >
+      {image}
+    </AttachmentDocumentMenu>
+  ) : (
     <MediaMenu url={url} media={{ name: attachment.name, mimeType: attachment.mimeType }}>
-      <Pressable onPress={() => open(attachment, props.gallery, views)}>
-        <Image
-          ref={(view: NativeView | null) => {
-            if (view === null) return;
-            views.set(attachment.id, view);
-            return () => {
-              if (views.get(attachment.id) === view) views.delete(attachment.id);
-            };
-          }}
-          image={loader}
-          resizeMode="cover"
-          layout={{ ...layout, overflow: "hidden" }}
-          style={style}
-        />
-      </Pressable>
+      {image}
     </MediaMenu>
   );
 }
@@ -189,6 +236,7 @@ export function UserMessageMedia(props: {
   readonly threadRef: ScopedThreadRef;
   readonly attachments: ReadonlyArray<ChatAttachment>;
   readonly maxWidth: number;
+  readonly onAddToDocuments?: ((attachmentId: string) => void) | undefined;
 }) {
   const theme = useTheme();
   const views = useState<ThumbnailViews>(() => new Map())[0];
@@ -209,6 +257,7 @@ export function UserMessageMedia(props: {
           size={{ width: undefined, height }}
           cornerRadius={0}
           background={imageBackground}
+          onAddToDocuments={props.onAddToDocuments}
         />
       </View>
     );
@@ -260,6 +309,7 @@ export function UserMessageMedia(props: {
               fitWidth={props.maxWidth}
               cornerRadius={MEDIA_RADIUS}
               background={imageBackground}
+              onAddToDocuments={props.onAddToDocuments}
             />
             <MediaBorder radius={MEDIA_RADIUS} />
           </View>
@@ -286,6 +336,7 @@ export function AttachmentFileCard(props: {
   readonly attachment: ChatAttachment;
   readonly maxWidth: number;
   readonly download?: boolean;
+  readonly onAddToDocuments?: ((attachmentId: string) => void) | undefined;
 }) {
   const theme = useTheme();
   const m = useMessages();
@@ -297,11 +348,20 @@ export function AttachmentFileCard(props: {
     attachmentResource(attachment),
   );
   const duration = voiceMessageDuration(attachment);
+  const addToDocuments = props.onAddToDocuments;
+  const withDocumentMenu = (content: ReactNode) =>
+    attachment.type === "file" && addToDocuments !== undefined ? (
+      <AttachmentDocumentMenu attachment={attachment} onAddToDocuments={addToDocuments}>
+        {content}
+      </AttachmentDocumentMenu>
+    ) : (
+      content
+    );
   if (duration !== null) {
-    return (
+    return withDocumentMenu(
       <Pressable onPress={() => open(attachment)} layout={{ alignSelf: "flex-start" }}>
         <VoiceMessage duration={duration} />
-      </Pressable>
+      </Pressable>,
     );
   }
   const extension = attachment.name.match(/\.([a-z0-9]{1,8})$/i)?.[1]?.toUpperCase();
@@ -315,7 +375,7 @@ export function AttachmentFileCard(props: {
     if (attachment.sizeBytes > SHARE_FILE_MAX_BYTES) shareUrl(url.url);
     else void shareMediaUrl(url.url, { name: attachment.name, mimeType: attachment.mimeType }, m);
   };
-  return (
+  return withDocumentMenu(
     <View
       layout={{
         width: Math.min(FILE_CARD_WIDTH, props.maxWidth),
@@ -372,6 +432,6 @@ export function AttachmentFileCard(props: {
           />
         </Pressable>
       ) : null}
-    </View>
+    </View>,
   );
 }
