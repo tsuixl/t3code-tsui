@@ -61,9 +61,13 @@ writeFileSync(
 
 export function T3Wordmark(props: SVGProps<SVGSVGElement>) {
   return (
-    <svg {...props} viewBox="12 26 104 84" xmlns="http://www.w3.org/2000/svg">
-      <path d="M12 26H116L94 48H77L36 110L52 48H34Z" fill="currentColor" />
-      <path d="M84 52L106 74L55 108L79 75L73 69Z" fill="currentColor" opacity="0.6" />
+    <svg {...props} viewBox="80 28 442 541" xmlns="http://www.w3.org/2000/svg">
+      <g fill="none" stroke="currentColor" strokeWidth="38" strokeLinejoin="round" strokeLinecap="round">
+        <path d="M498 52H121L103 143H181C230 143 247 168 237 218L219 302" />
+        <path d="M292 267L238 545C179 542 140 497 140 436C140 356 208 297 292 267Z" />
+        <path fill="#ffb408" d="M292 267C308 174 383 124 492 150C475 221 389 264 292 267Z" />
+      </g>
+      <path fill="#09090a" d="M395 164Q354 193 395 222Q435 193 395 164Z" />
     </svg>
   );
 }

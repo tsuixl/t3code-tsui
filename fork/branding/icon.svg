@@ -1,5 +1,12 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 128 128">
-<rect width="128" height="128" rx="24" fill="#091B1D"/>
-<path fill="#F5FFFC" d="M12 26H116L94 48H77L36 110L52 48H34Z"/>
-<path fill="#3FFBC2" d="M84 52L106 74L55 108L79 75L73 69Z"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 592 592">
+  <title>Tsui Code</title>
+  <rect width="592" height="592" rx="126" fill="#fff"/>
+  <g transform="translate(296 296) scale(0.876) translate(-300 -291)" fill="#09090a">
+    <g fill="none" stroke="#09090a" stroke-width="23" stroke-linejoin="round" stroke-linecap="round">
+      <path d="M498 52H121L103 143H181C230 143 247 168 237 218L219 302"/>
+      <path d="M299 261L238 545C179 542 140 497 140 436C140 356 208 297 299 261Z"/>
+      <path fill="#ffb408" d="M299 261C313 169 385 125 481 150C464 218 390 249 299 261Z"/>
+    </g>
+    <path d="M394 149C378 168 376 198 394 218C411 197 410 170 394 149Z"/>
+  </g>
 </svg>
