@@ -7,6 +7,7 @@ import {
 import {
   isAbsolutePath,
   isNetworkPath,
+  isPosixAbsolutePath,
   isWindowsAbsolutePath,
   stripSlashPrefixedWindowsDrive,
   workspaceRelativeFilePath,
@@ -99,6 +100,8 @@ export function isThreadDocumentPreferencesEmpty(preferences: ThreadDocumentPref
 
 const PRIMARY_THREAD_DOCUMENT_LIMIT = 5;
 const ATTACHMENT_PREFIX = "attachment:";
+const MARKDOWN_PREFIX = "markdown:";
+const FILE_PREFIX = "file:";
 const isAttachmentId = Schema.is(ChatAttachmentId);
 
 export type ThreadDocumentMove = "first" | "up" | "down" | "last";
@@ -111,8 +114,19 @@ export function setThreadDocumentState(
 ): ThreadDocumentPreferences {
   const pinned = preferences.pinned.filter((pinnedId) => pinnedId !== id);
   const removed = preferences.removed.filter((removedId) => removedId !== id);
-  const canCollectAutomatically = id.startsWith("markdown:") || id.startsWith("plan:");
-  const { order: savedOrder, ...rest } = preferences;
+  const markdown = id.startsWith(MARKDOWN_PREFIX);
+  const external =
+    (markdown || id.startsWith(FILE_PREFIX)) &&
+    isAbsolutePath(id.slice(markdown ? MARKDOWN_PREFIX.length : FILE_PREFIX.length));
+  const canCollectAutomatically = (markdown && !external) || id.startsWith("plan:");
+  const current =
+    state === "removed" && external
+      ? withThreadDocumentMissing(
+          preferences,
+          preferences.missing?.filter((path) => addedDocumentId(path, cwd) !== id),
+        )
+      : preferences;
+  const { order: savedOrder, ...rest } = current;
   let order = savedOrder;
   if (state !== "normal") {
     order = order?.filter((orderedId) => orderedId !== id);
@@ -144,12 +158,12 @@ export function addThreadDocumentFile(
   path: string,
   cwd: string | null,
 ): ThreadDocumentPreferences {
-  const relative = threadDocumentFilePath(path, cwd);
-  if (relative === null) return preferences;
-  const id = threadDocumentFileId(relative, isWindowsWorkspace(cwd));
+  const normalized = threadDocumentFilePath(path, cwd);
+  if (normalized === null) return preferences;
+  const id = threadDocumentFileId(normalized, isWindowsWorkspace(cwd));
   const missing = preferences.missing?.filter((path) => addedDocumentId(path, cwd) !== id);
   const current = withThreadDocumentMissing(preferences, missing);
-  return addThreadDocument(current, id, relative, (token) => addedDocumentId(token, cwd) === id);
+  return addThreadDocument(current, id, normalized, (token) => addedDocumentId(token, cwd) === id);
 }
 
 export function addThreadDocumentAttachment(
@@ -206,8 +220,8 @@ export function groupThreadDocuments(
   const windows = isWindowsWorkspace(cwd);
   const removedIds = new Set(preferences.removed);
   for (const path of preferences.missing ?? []) {
-    const relative = relativePath(path, windows);
-    if (relative !== null) removedIds.add(threadDocumentFileId(relative, windows));
+    const id = addedDocumentId(path, cwd);
+    if (id !== null) removedIds.add(id);
   }
   const remaining = new Map<string, ThreadDocument>();
   for (const document of documents) {
@@ -230,12 +244,12 @@ export function groupThreadDocuments(
       }
       continue;
     }
-    const relative = threadDocumentFilePath(path, cwd);
-    if (relative === null) continue;
-    const id = threadDocumentFileId(relative, windows);
+    const normalized = storedDocumentPath(path, cwd);
+    if (normalized === null) continue;
+    const id = threadDocumentFileId(normalized, windows);
     if (removedIds.has(id)) continue;
     addedIds.add(id);
-    if (!remaining.has(id)) remaining.set(id, fileDocument(id, relative, null));
+    if (!remaining.has(id)) remaining.set(id, fileDocument(id, normalized, null));
   }
   if (items !== undefined && pendingAttachments.size > 0) {
     for (const { item, visibility } of items) {
@@ -290,11 +304,13 @@ export function threadDocumentCheckPaths(
   cwd: string | null,
 ): readonly string[] {
   const windows = isWindowsWorkspace(cwd);
+  const tracked = trackedThreadDocumentIds(preferences, cwd);
   const paths = new Map<string, string>();
   function collect(candidate: string) {
-    const path = relativePath(candidate, windows);
+    const path = storedDocumentPath(candidate, cwd);
     if (path === null) return;
     const id = threadDocumentFileId(path, windows);
+    if (isAbsolutePath(path) && !tracked.has(id)) return;
     if (!paths.has(id)) paths.set(id, path);
   }
 
@@ -305,9 +321,9 @@ export function threadDocumentCheckPaths(
   }
   for (const path of preferences.missing ?? []) collect(path);
   for (const id of preferences.removed) {
-    if (id.startsWith("markdown:")) {
-      const path = id.slice("markdown:".length);
-      if (isMarkdownFile(path)) collect(path);
+    if (id.startsWith(MARKDOWN_PREFIX)) {
+      const path = id.slice(MARKDOWN_PREFIX.length);
+      if (isAutomaticMarkdownPath(path)) collect(path);
     }
   }
   return [...paths.values()];
@@ -438,13 +454,15 @@ function isWindowsWorkspace(cwd: string | null): boolean {
   return cwd !== null && isWindowsAbsolutePath(windowsHostPath(cwd));
 }
 
-function relativePath(path: string, windows: boolean): string | null {
-  if (PATH_PREFIX.test(path) || path.includes("\0")) return null;
-  const parts = (windows ? path.replaceAll("\\", "/") : path).split("/");
-  const leaf = parts.at(-1);
-  if (!leaf || leaf === "." || leaf === "..") return null;
+function hasFileLeaf(path: string): boolean {
+  const leaf = path.slice(path.lastIndexOf("/") + 1);
+  return leaf.trim() !== "" && leaf !== "." && leaf !== "..";
+}
+
+function normalizedPathSegments(path: string, windows: boolean): string | null {
+  if (path.includes("\0")) return null;
   const segments: string[] = [];
-  for (const segment of parts) {
+  for (const segment of path.split("/")) {
     if (segment === "" || segment === ".") continue;
     if (segment === "..") {
       if (segments.pop() === undefined) return null;
@@ -458,8 +476,25 @@ function relativePath(path: string, windows: boolean): string | null {
     }
     segments.push(segment);
   }
-  const normalized = segments.join("/");
+  return segments.join("/");
+}
+
+function relativePath(path: string, windows: boolean): string | null {
+  if (PATH_PREFIX.test(path)) return null;
+  const candidate = windows ? path.replaceAll("\\", "/") : path;
+  if (!hasFileLeaf(candidate)) return null;
+  const normalized = normalizedPathSegments(candidate, windows);
   return normalized && !PATH_PREFIX.test(normalized) ? normalized : null;
+}
+
+function normalizedLocalAbsolutePath(path: string, windows: boolean): string | null {
+  if (isNetworkPath(path)) return null;
+  const prefix = windows ? /^[a-z]:\//i.exec(path)?.[0] : isPosixAbsolutePath(path) ? "/" : null;
+  if (!prefix) return null;
+  const segments = normalizedPathSegments(path.slice(prefix.length), windows);
+  if (segments === null) return null;
+  const normalized = prefix + segments;
+  return windows || isPosixAbsolutePath(normalized) ? normalized : null;
 }
 
 function normalizeWorkspaceFilePath(
@@ -475,28 +510,62 @@ function normalizeWorkspaceFilePath(
 
 export function threadDocumentFilePath(path: string, cwd: string | null): string | null {
   const windows = isWindowsWorkspace(cwd);
-  const candidate = windows ? windowsHostPath(path) : path;
-  if (isNetworkPath(candidate)) return null;
-  const root = windows && cwd !== null ? windowsHostPath(cwd) : cwd;
-  return normalizeWorkspaceFilePath(candidate, root, windows);
+  const relative = relativePath(path, windows);
+  if (relative !== null || cwd === null) return relative;
+
+  const candidate = windows ? stripSlashPrefixedWindowsDrive(path).replaceAll("\\", "/") : path;
+  if (!hasFileLeaf(candidate)) return null;
+  const absoluteInput = isAbsolutePath(candidate);
+  if (!absoluteInput && PATH_PREFIX.test(candidate)) return null;
+  const root = normalizedLocalAbsolutePath(
+    windows ? stripSlashPrefixedWindowsDrive(cwd).replaceAll("\\", "/") : cwd,
+    windows,
+  );
+  if (root === null) return null;
+  const absolute = normalizedLocalAbsolutePath(
+    absoluteInput ? candidate : `${root.replace(/\/$/, "")}/${candidate}`,
+    windows,
+  );
+  if (absolute === null) return null;
+  const inside = workspaceRelativeFilePath(absolute, root);
+  return inside === null ? absolute : relativePath(inside, windows);
+}
+
+function storedDocumentPath(path: string, cwd: string | null): string | null {
+  // Only a new selection may turn an escaping relative path into an external file.
+  return isAbsolutePath(path)
+    ? threadDocumentFilePath(path, cwd)
+    : relativePath(path, isWindowsWorkspace(cwd));
 }
 
 function isMarkdownFile(path: string): boolean {
   return path.toLowerCase().endsWith(".md");
 }
 
+function isAutomaticMarkdownPath(path: string): boolean {
+  return isMarkdownFile(path) && !isAbsolutePath(path);
+}
+
 function threadDocumentFileId(path: string, windows: boolean): string {
-  return `${isMarkdownFile(path) ? "markdown" : "file"}:${windows ? path.toLowerCase() : path}`;
+  return `${isMarkdownFile(path) ? MARKDOWN_PREFIX : FILE_PREFIX}${windows ? path.toLowerCase() : path}`;
 }
 
 function addedDocumentId(token: string, cwd: string | null): string | null {
   if (token.startsWith(ATTACHMENT_PREFIX)) return token;
-  const relative = threadDocumentFilePath(token, cwd);
-  return relative === null ? null : threadDocumentFileId(relative, isWindowsWorkspace(cwd));
+  const path = storedDocumentPath(token, cwd);
+  return path === null ? null : threadDocumentFileId(path, isWindowsWorkspace(cwd));
 }
 
 function withoutAddedDocument(added: readonly string[], id: string, cwd: string | null) {
   return added.filter((token) => addedDocumentId(token, cwd) !== id);
+}
+
+function trackedThreadDocumentIds(preferences: ThreadDocumentPreferences, cwd: string | null) {
+  return new Set(
+    [...preferences.added, ...(preferences.missing ?? [])].map((path) =>
+      addedDocumentId(path, cwd),
+    ),
+  );
 }
 
 function fileDocument(id: string, path: string, updatedAt: string | null): ThreadDocument {
@@ -589,9 +658,13 @@ export function deriveThreadDocumentSource(
     )
       return null;
     const normalized = normalizeWorkspaceFilePath(candidate, root, windows);
-    return normalized === null
-      ? null
-      : { id: threadDocumentFileId(normalized, windows), path: normalized };
+    if (normalized !== null) {
+      return { id: threadDocumentFileId(normalized, windows), path: normalized };
+    }
+    const external = threadDocumentFilePath(path, cwd);
+    return external !== null && isAbsolutePath(external)
+      ? { id: threadDocumentFileId(external, windows), path: external }
+      : null;
   }
 
   for (const { item, visibility } of items) {
@@ -776,7 +849,7 @@ export function deriveThreadDocumentSource(
       if (change.kind === "delete") files.delete(id);
       else {
         if (change.from !== undefined && change.from.id !== id) files.delete(change.from.id);
-        if (isMarkdownFile(path)) files.set(id, { path, at });
+        if (isAutomaticMarkdownPath(path)) files.set(id, { path, at });
       }
     }
   }
@@ -856,9 +929,7 @@ export function reconcileThreadDocumentPreferences(
   const cursor = current.fileChangeCursor;
   let at = cursor?.at ?? -Infinity;
   const { toolKeys, checkpoints } = readThreadDocumentCursorKeys(cursor?.keys);
-  const tracked = new Set(
-    [...current.added, ...(current.missing ?? [])].map((path) => addedDocumentId(path, cwd)),
-  );
+  const tracked = trackedThreadDocumentIds(current, cwd);
   const changes: DocumentFileChange[] = [];
 
   function affectsPreferences(change: DocumentFileChange): boolean {
@@ -866,7 +937,8 @@ export function reconcileThreadDocumentPreferences(
     return (
       change.kind === "delete" ||
       change.from !== undefined ||
-      (change.creates === true && (isMarkdownFile(change.file.path) || tracked.has(change.file.id)))
+      (change.creates === true &&
+        (isAutomaticMarkdownPath(change.file.path) || tracked.has(change.file.id)))
     );
   }
 
@@ -949,11 +1021,15 @@ export function applyThreadDocumentFileStatus(
   cwd: string | null,
 ): ThreadDocumentPreferences {
   const windows = isWindowsWorkspace(cwd);
+  const tracked = trackedThreadDocumentIds(current, cwd);
   function pathsById(paths: readonly string[]) {
     const result = new Map<string, string>();
     for (const candidate of paths) {
-      const path = relativePath(candidate, windows);
-      if (path !== null) result.set(threadDocumentFileId(path, windows), path);
+      const path = storedDocumentPath(candidate, cwd);
+      if (path === null) continue;
+      const id = threadDocumentFileId(path, windows);
+      if (isAbsolutePath(candidate) && (!isAbsolutePath(path) || !tracked.has(id))) continue;
+      result.set(id, path);
     }
     return result;
   }

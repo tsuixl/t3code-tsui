@@ -20,6 +20,7 @@ const { workspaceSearch, filesystemMetadata } = vi.hoisted(() => ({
   workspaceSearch: vi.fn(),
   filesystemMetadata: vi.fn(),
 }));
+const presentDocumentPaths = vi.hoisted(() => new Set<string>());
 const parsedSources = vi.hoisted(() => [] as string[]);
 const resolvedFaviconUrls = vi.hoisted(() => new Set<string>());
 const nativeFileDrag = vi.hoisted(() => ({ enabled: false }));
@@ -73,6 +74,23 @@ vi.mock(import("../state/use-atom-query-runner"), async (original) => ({
   useAtomQueryRunner: ((family: unknown) =>
     family === filesystemEnvironment.getMetadata ? filesystemMetadata : workspaceSearch) as never,
 }));
+vi.mock(import("../state/projects"), async (original) => {
+  const actual = await original();
+  const { Atom } = await import("effect/reactivity");
+  return {
+    ...actual,
+    projectEnvironment: {
+      ...actual.projectEnvironment,
+      threadDocumentFileStatus: ({ input }) =>
+        Atom.make(
+          AsyncResult.success({
+            missing: [],
+            present: input.paths.filter((path) => presentDocumentPaths.has(path)),
+          }),
+        ),
+    },
+  };
+});
 
 // Atoms derived from the server config run in the real registry over a missing config.
 vi.mock(import("../state/server"), async (original) => {
@@ -241,6 +259,10 @@ vi.mock(import("../speech/readAloud"), async () => {
 });
 
 import ChatMarkdown from "./ChatMarkdown";
+import {
+  readThreadDocumentPreferences,
+  updateThreadDocumentPreferences,
+} from "./chat/threadDocumentPreferences";
 import { ChunkedMarkdown } from "./files/ChunkedMarkdown";
 import { markdownPieces } from "./files/markdownPieces";
 import {
@@ -586,6 +608,7 @@ function setup() {
   renderDiagram.mockReset();
   threadWorktrees.clear();
   contextMenuChoice.value = null;
+  presentDocumentPaths.clear();
   workspaceSearch.mockReset().mockResolvedValue(AsyncResult.success({ entries: [] }));
   filesystemMetadata.mockReset().mockResolvedValue(AsyncResult.success({ entries: [null] }));
 }
@@ -953,17 +976,21 @@ describe("ChatMarkdown workspace file opens", () => {
   });
 
   // regression: a reply cites a file its delegate wrote with a leading `./`
-  it("opens a ./ path from the agent's folders without searching for it", async () => {
+  it("opens and saves a ./ path from the agent's folders without searching for it", async () => {
     setup();
+    const documentThread = { ...threadRef, threadId: ThreadId.make("agent-file-document") };
+    const path = "/child/src/report.xlsx";
+    threadWorktrees.set(documentThread.threadId, "/repo");
+    presentDocumentPaths.add(path);
     filesystemMetadata.mockImplementation(async ({ input }: { input: { paths: string[] } }) =>
       AsyncResult.success({
         entries: input.paths.map((path) => (path.startsWith("/child/") ? { kind: "file" } : null)),
       }),
     );
     using openFile = vi.spyOn(useRightPanelStore.getState(), "openFile");
-    await using screen = await renderText("`./src/newFile.ts:12` and `././src/newFile.ts`", {
+    await using screen = await renderText("`./src/report.xlsx:12` and `././src/report.xlsx`", {
       cwd: "/repo",
-      threadRef,
+      threadRef: documentThread,
       agentDirectories: () => ({ worked: [() => ["/child"]] }),
     });
     const opened = [];
@@ -974,9 +1001,25 @@ describe("ChatMarkdown workspace file opens", () => {
     }
 
     expect(opened).toEqual([
-      ["/child/src/newFile.ts", 12],
-      ["/child/src/newFile.ts", undefined],
+      [path, 12],
+      [path, undefined],
     ]);
+
+    const preferences = readThreadDocumentPreferences(documentThread);
+    using _restore = {
+      [Symbol.dispose]: () => updateThreadDocumentPreferences(documentThread, () => preferences),
+    };
+    expect(preferences.added).toEqual([]);
+    contextMenuChoice.value = "add-to-documents";
+    await act(async () =>
+      screen.container
+        .querySelector("a")!
+        .dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })),
+    );
+
+    await vi.waitFor(() =>
+      expect(readThreadDocumentPreferences(documentThread).added).toEqual([path]),
+    );
     expect(workspaceSearch).not.toHaveBeenCalled();
   });
   // regression: #63956 a Windows host finds a file under any case, in a folder `git -C` named too

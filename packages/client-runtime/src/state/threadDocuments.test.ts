@@ -515,6 +515,88 @@ describe("deriveThreadDocuments", () => {
     ]);
     expect(reconcileThreadDocumentPreferences(reconciled, source, cwd)).toBe(reconciled);
   });
+
+  it("follows explicitly added files across the workspace boundary without collecting external Markdown", () => {
+    const cwd = "C:\\Work\\Project";
+    const original = {
+      added: ["Notes.md"],
+      pinned: ["markdown:notes.md"],
+      removed: [],
+      order: ["markdown:notes.md"],
+    };
+    const movedOut = row({
+      ...base("moved-out", 1),
+      type: "file_change",
+      fileName: "D:\\Shared\\Notes.md",
+      changes: [
+        { operation: "rename", path: "D:\\Shared\\Notes.md", oldPath: "Notes.md" },
+        { operation: "add", path: "../unselected.md" },
+      ],
+    });
+    const source = deriveThreadDocumentSource([movedOut], [], cwd);
+    expect(source.documents).toEqual([]);
+    expect(
+      threadDocumentCheckPaths(
+        groupThreadDocuments(source.documents, EMPTY_THREAD_DOCUMENT_PREFERENCES, cwd),
+        EMPTY_THREAD_DOCUMENT_PREFERENCES,
+        cwd,
+      ),
+    ).toEqual([]);
+
+    const external = reconcileThreadDocumentPreferences(original, source, cwd);
+    expect(external).toMatchObject({
+      added: ["D:/Shared/Notes.md"],
+      pinned: ["markdown:d:/shared/notes.md"],
+      order: ["markdown:d:/shared/notes.md"],
+    });
+    const movedBack = deriveThreadDocumentSource(
+      [
+        movedOut,
+        row({
+          ...base("moved-back", 2, secondRun),
+          type: "file_change",
+          fileName: "docs/Moved.md",
+          changes: [{ operation: "rename", path: "docs/Moved.md", oldPath: "/d:/shared/NOTES.md" }],
+        }),
+      ],
+      [],
+      cwd,
+    );
+    const restored = reconcileThreadDocumentPreferences(external, movedBack, cwd);
+    expect(restored).toMatchObject({
+      added: ["docs/Moved.md"],
+      pinned: ["markdown:docs/moved.md"],
+      order: ["markdown:docs/moved.md"],
+    });
+    expect(groupThreadDocuments(movedBack.documents, restored, cwd).primary).toMatchObject([
+      { path: "docs/Moved.md", updatedAt: time(2) },
+    ]);
+  });
+
+  it("clears a deleted external file preference and leaves a recreation available for manual addition", () => {
+    const cwd = "/work/project";
+    const path = "/work/shared/notes.md";
+    const id = `markdown:${path}`;
+    const added = addThreadDocumentFile(EMPTY_THREAD_DOCUMENT_PREFERENCES, path, cwd);
+    const pinned = setThreadDocumentState(added, id, "pinned", cwd);
+    const source = deriveThreadDocumentSource(
+      [],
+      [
+        checkpoint(firstRun, 1, [file(path, "deleted")]),
+        checkpoint(secondRun, 2, [file(path, "added")]),
+      ],
+      cwd,
+    );
+    const deleted = reconcileThreadDocumentPreferences(pinned, source, cwd);
+    expect(deleted).toMatchObject({ pinned: [], added: [], removed: [] });
+    expect(groupThreadDocuments(source.documents, deleted, cwd).primary).toEqual([]);
+
+    const readded = addThreadDocumentFile(deleted, path, cwd);
+    expect(reconcileThreadDocumentPreferences(readded, source, cwd)).toBe(readded);
+    expect(groupThreadDocuments(source.documents, readded, cwd).primary).toMatchObject([
+      { id, path },
+    ]);
+  });
 });
 
 function markdownDocument(minute: number): ThreadDocument {
@@ -756,6 +838,58 @@ describe("thread document preferences", () => {
     });
   });
 
+  it("orders external workbooks independently of same-named workspace files", () => {
+    const cwd = "C:\\Work\\Project";
+    const workbook = "Budget.xlsx";
+    const external = "D:/Shared/BUDGET.xlsx";
+    const externalId = "file:d:/shared/budget.xlsx";
+    const insideId = "file:budget.xlsx";
+    const original = { ...EMPTY_THREAD_DOCUMENT_PREFERENCES, added: ["../legacy.xlsx"] };
+    const inside = addThreadDocumentFile(original, workbook, cwd);
+    const outside = addThreadDocumentFile(inside, "d:\\shared\\budget.xlsx", cwd);
+    const added = addThreadDocumentFile(outside, `/${external}`, cwd);
+    expect(added.added).toEqual([external, workbook, "../legacy.xlsx"]);
+    const groups = groupThreadDocuments([], added, cwd);
+    expect(groups.primary.map(({ id }) => id)).toEqual([externalId, insideId]);
+    expect([...threadDocumentDirectories(groups, cwd)]).toEqual([
+      [externalId, "D:/Shared/"],
+      [insideId, "./"],
+    ]);
+    const moved = moveThreadDocument(added, groups, externalId, "down");
+    const reordered = groupThreadDocuments([], moved, cwd);
+    expect(reordered.primary.map(({ id }) => id)).toEqual([insideId, externalId]);
+    expect(threadDocumentCheckPaths(reordered, moved, cwd)).toEqual([workbook, external]);
+  });
+
+  it("cleans up external Markdown case-insensitively without leaving an automatic exclusion", () => {
+    const cwd = "C:\\Work";
+    const path = "D:/Shared/Notes.md";
+    const id = "markdown:d:/shared/notes.md";
+    const added = addThreadDocumentFile(EMPTY_THREAD_DOCUMENT_PREFERENCES, path, cwd);
+    const pinned = setThreadDocumentState(added, id, "pinned", cwd);
+    expect(setThreadDocumentState(pinned, id, "removed", cwd)).toEqual(
+      EMPTY_THREAD_DOCUMENT_PREFERENCES,
+    );
+
+    const missing = applyThreadDocumentFileStatus(
+      pinned,
+      { present: [], missing: ["d:/shared/NOTES.md", "D:/Unselected.md"] },
+      cwd,
+    );
+    expect(missing).toEqual({
+      ...EMPTY_THREAD_DOCUMENT_PREFERENCES,
+      missing: ["d:/shared/NOTES.md"],
+    });
+    const groups = groupThreadDocuments([], missing, cwd);
+    expect(threadDocumentCheckPaths(groups, missing, cwd)).toEqual(["d:/shared/NOTES.md"]);
+    expect(applyThreadDocumentFileStatus(missing, { present: [path], missing: [] }, cwd)).toEqual(
+      EMPTY_THREAD_DOCUMENT_PREFERENCES,
+    );
+    expect(setThreadDocumentState(missing, id, "removed", cwd)).toEqual(
+      EMPTY_THREAD_DOCUMENT_PREFERENCES,
+    );
+  });
+
   it("keeps an exclusion for removed automatic Markdown and clears it when the file is re-added", () => {
     const cwd = "C:\\Work\\Project";
     const document = markdownDocument(1);
@@ -987,15 +1121,40 @@ describe("thread document preferences", () => {
 });
 
 describe("threadDocumentFilePath", () => {
-  it("normalizes arbitrary workspace files and rejects network, URL, escape and directory paths", () => {
+  it("normalizes workspace and external files on the workspace host", () => {
     const cwd = "/work/project";
     expect(threadDocumentFilePath("/work/project/docs/../Makefile", cwd)).toBe("Makefile");
-    expect(threadDocumentFilePath("./assets/cover image.png", null)).toBe("assets/cover image.png");
-    for (const path of [
-      "../outside.ts",
-      "/work/project/child/../../outside.ts",
+    expect(threadDocumentFilePath("../Reports/Budget.xlsx", cwd)).toBe("/work/Reports/Budget.xlsx");
+    expect(threadDocumentFilePath("/work/project/child/../../outside.ts", cwd)).toBe(
+      "/work/outside.ts",
+    );
+    expect(threadDocumentFilePath("/work/project-neighbor/outside.ts", cwd)).toBe(
       "/work/project-neighbor/outside.ts",
+    );
+    expect(threadDocumentFilePath("/c:/Work/Project/Notes.md", "C:\\Work\\Project")).toBe(
+      "Notes.md",
+    );
+    expect(threadDocumentFilePath("/D:\\Shared\\Reports\\..\\Budget.xlsx", "C:\\Work")).toBe(
+      "D:/Shared/Budget.xlsx",
+    );
+    expect(threadDocumentFilePath("..\\Budget.xlsx", "C:\\Work\\Project")).toBe(
+      "C:/Work/Budget.xlsx",
+    );
+    expect(threadDocumentFilePath("./assets/cover image.png", null)).toBe("assets/cover image.png");
+    expect(threadDocumentFilePath("../outside.ts", null)).toBeNull();
+    expect(threadDocumentFilePath("/work/outside.ts", null)).toBeNull();
+  });
+
+  it("rejects URLs, network paths, non-host drives and invalid file leaves", () => {
+    const cwd = "/work/project";
+    for (const path of [
+      "",
+      "  ",
+      "/",
       "//host/share/notes.md",
+      "/./\\host\\share/notes.md",
+      "D:/Shared/Budget.xlsx",
+      "/D:/Shared/Budget.xlsx",
       "https://example.test/notes.md",
       "file:///work/project/notes.md",
       "/work/project",
@@ -1005,15 +1164,28 @@ describe("threadDocumentFilePath", () => {
     ]) {
       expect(threadDocumentFilePath(path, cwd), path).toBeNull();
     }
-    expect(addThreadDocumentFile(EMPTY_THREAD_DOCUMENT_PREFERENCES, "../outside.ts", cwd)).toBe(
-      EMPTY_THREAD_DOCUMENT_PREFERENCES,
-    );
+    expect(addThreadDocumentFile(EMPTY_THREAD_DOCUMENT_PREFERENCES, "../outside.ts", cwd)).toEqual({
+      ...EMPTY_THREAD_DOCUMENT_PREFERENCES,
+      added: ["/work/outside.ts"],
+    });
   });
 
-  it("rejects Windows network and device paths even for a workspace on that share", () => {
+  it("rejects Windows network paths, device paths, alternate streams and roots", () => {
     expect(threadDocumentFilePath("\\\\host\\share\\file.ts", "\\\\host\\share")).toBeNull();
-    expect(threadDocumentFilePath("C:drive-relative.ts", "C:\\work")).toBeNull();
-    expect(threadDocumentFilePath("dir\\NUL.txt", "C:\\work")).toBeNull();
-    expect(threadDocumentFilePath("dir\\", "C:\\work")).toBeNull();
+    for (const path of [
+      "\\\\?\\D:\\Shared\\Budget.xlsx",
+      "\\\\.\\COM1",
+      "/\\host/share/Budget.xlsx",
+      "D:/Shared/Budget.xlsx:stream",
+      "D:/NUL.txt",
+      "D:/Shared/report.xlsx.",
+      "/home/user/Budget.xlsx",
+      "C:drive-relative.ts",
+      "D:/",
+      "dir\\NUL.txt",
+      "dir\\",
+    ]) {
+      expect(threadDocumentFilePath(path, "C:\\work"), path).toBeNull();
+    }
   });
 });

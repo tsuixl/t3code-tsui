@@ -1,6 +1,10 @@
 import { expect, it } from "@effect/vitest";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import type { ProjectWriteFileInput } from "@t3tools/contracts/project";
+import type {
+  FilesystemEntryMetadata,
+  FilesystemGetMetadataInput,
+} from "@t3tools/contracts/filesystem";
+import type { ProjectReadFileInput, ProjectWriteFileInput } from "@t3tools/contracts/project";
 import type { ReviewDiffPreviewInput } from "@t3tools/contracts/review";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -24,12 +28,33 @@ import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import type * as RpcSession from "../rpc/session.ts";
 import { createProjectEnvironmentAtoms } from "./projectCommands.ts";
 import { createReviewEnvironmentAtoms } from "./review.ts";
+import { readThreadDocumentFileStatus } from "./threadDocumentFileStatus.ts";
 
 const TARGET = new PrimaryConnectionTarget({
   environmentId: EnvironmentId.make("project-commands"),
   label: "Project commands",
   httpBaseUrl: "https://project-commands.example.test",
   wsBaseUrl: "wss://project-commands.example.test",
+});
+
+const makeProjectSupervisor = Effect.fnUntraced(function* (rpcSession: RpcSession.RpcSession) {
+  const state: SupervisorConnectionState = {
+    ...AVAILABLE_CONNECTION_STATE,
+    desired: true,
+    network: "online",
+    phase: "connected",
+    attempt: 1,
+    generation: 1,
+  };
+  return EnvironmentSupervisor.EnvironmentSupervisor.of({
+    target: TARGET,
+    state: yield* SubscriptionRef.make(state),
+    session: yield* SubscriptionRef.make(Option.some(rpcSession)),
+    prepared: yield* SubscriptionRef.make<Option.Option<PreparedConnection>>(Option.none()),
+    connect: Effect.void,
+    disconnect: Effect.void,
+    retryNow: Effect.void,
+  } satisfies EnvironmentSupervisor.EnvironmentSupervisor["Service"]);
 });
 
 it.effect("saving a file refreshes uncommitted diffs of the repositories that contain it", () =>
@@ -47,23 +72,7 @@ it.effect("saving a file refreshes uncommitted diffs of the repositories that co
           Effect.succeed({ relativePath: input.relativePath }),
       },
     } as unknown as RpcSession.RpcSession;
-    const state: SupervisorConnectionState = {
-      ...AVAILABLE_CONNECTION_STATE,
-      desired: true,
-      network: "online",
-      phase: "connected",
-      attempt: 1,
-      generation: 1,
-    };
-    const supervisor = EnvironmentSupervisor.EnvironmentSupervisor.of({
-      target: TARGET,
-      state: yield* SubscriptionRef.make(state),
-      session: yield* SubscriptionRef.make(Option.some(rpcSession)),
-      prepared: yield* SubscriptionRef.make<Option.Option<PreparedConnection>>(Option.none()),
-      connect: Effect.void,
-      disconnect: Effect.void,
-      retryNow: Effect.void,
-    } satisfies EnvironmentSupervisor.EnvironmentSupervisor["Service"]);
+    const supervisor = yield* makeProjectSupervisor(rpcSession);
     const run: EnvironmentRegistry.EnvironmentRegistry["Service"]["run"] = (
       _environmentId,
       effect,
@@ -118,4 +127,52 @@ it.effect("saving a file refreshes uncommitted diffs of the repositories that co
       "/elsewhere@working-tree": 1,
     });
   }),
+);
+
+it.effect(
+  "uses host metadata for external documents and only confirms workspace paths by reading",
+  () =>
+    Effect.gen(function* () {
+      const cwd = "C:\\Work\\Project";
+      const workbook = "D:/Shared/Budget.xlsx";
+      const directory = "D:/Shared/Replaced.md";
+      const unreadable = "D:/Shared/Unknown.xlsx";
+      const contentReads: ProjectReadFileInput[] = [];
+      const metadata = new Map<string, FilesystemEntryMetadata>([
+        [cwd, { kind: "directory" }],
+        [workbook, { kind: "file", byteLength: 10 }],
+        [directory, { kind: "directory" }],
+      ]);
+      const rpcSession = {
+        client: {
+          [WS_METHODS.filesystemGetMetadata]: ({ paths }: FilesystemGetMetadataInput) =>
+            Effect.succeed({ entries: paths.map((path) => metadata.get(path) ?? null) }),
+          [WS_METHODS.projectsReadFile]: (input: ProjectReadFileInput) =>
+            Effect.sync(() => {
+              contentReads.push(input);
+              return {
+                relativePath: input.relativePath,
+                contents: "",
+                byteLength: 0,
+                truncated: false,
+                exists: false,
+              };
+            }),
+        },
+      } as unknown as RpcSession.RpcSession;
+      const supervisor = yield* makeProjectSupervisor(rpcSession);
+      const check = readThreadDocumentFileStatus({
+        cwd,
+        paths: [workbook, directory, unreadable, "docs/missing.md"],
+      }).pipe(Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor));
+      expect(yield* check).toEqual({
+        present: [workbook],
+        missing: [directory, "docs/missing.md"],
+      });
+      expect(contentReads).toEqual([{ cwd, relativePath: "docs/missing.md", allowMissing: true }]);
+
+      metadata.delete(cwd);
+      expect(yield* check).toEqual({ present: [], missing: [] });
+      expect(contentReads).toHaveLength(1);
+    }),
 );

@@ -276,10 +276,12 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
       const copyItems = markdownFileCopyMenuItems({ targetPath, workspaceRelativePath }, m);
       const openInDiff = resolveOpenInDiff?.() ?? null;
       const documentCwd = threadRef ? threadPanelRoot(threadRef) : undefined;
-      const [documentPath] =
-        threadRef && documentCwd && !isDirectory && !isAppBundle
-          ? resolveThreadDocumentFiles(threadRef, documentCwd, [iconPath])
-          : [];
+      const canAddToDocuments =
+        threadRef !== undefined &&
+        documentCwd !== undefined &&
+        !isDirectory &&
+        !isAppBundle &&
+        resolveThreadDocumentFiles(threadRef, documentCwd, [iconPath]).length > 0;
       const clicked = await api.contextMenu.show(
         [
           ...(onOpenMedia ? ([{ id: "preview-media", label: gt`Preview media` }] as const) : []),
@@ -297,7 +299,7 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
           ...(onCopyFile && !isDirectory
             ? ([{ id: "copy-file", label: gt`Copy file` }] as const)
             : []),
-          ...(documentPath !== undefined
+          ...(canAddToDocuments
             ? ([{ id: "add-to-documents", label: m(ADD_TO_DOCUMENTS) }] as const)
             : []),
           ...copyItems.map(({ id, label }) => ({ id, label })),
@@ -334,13 +336,8 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
         onCopyFile?.();
         return;
       }
-      if (
-        clicked === "add-to-documents" &&
-        threadRef &&
-        documentCwd &&
-        documentPath !== undefined
-      ) {
-        await validateAndAddThreadDocumentFile(threadRef, documentCwd, documentPath, m);
+      if (clicked === "add-to-documents" && canAddToDocuments) {
+        await validateAndAddThreadDocumentFile(threadRef, documentCwd, resolveDragPath, m);
         return;
       }
       if (clicked === "copy-relative" || clicked === "copy-full") {

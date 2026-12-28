@@ -44,16 +44,16 @@ export const readThreadDocumentFileStatus = Effect.fn("ThreadDocuments.readFileS
   }
 
   const windows = isWindowsAbsolutePath(cwd);
-  const byPath = new Map<string, { relativePath: string; absolutePath: string }>();
+  const byPath = new Map<string, { path: string; absolutePath: string }>();
   for (const path of input.paths) {
     if (path.trim() === "") continue;
-    const relativePath = threadDocumentFilePath(path, cwd);
-    if (relativePath === null) continue;
-    const absolutePath = resolveWorkspaceFilePath(relativePath, cwd);
+    const normalized = threadDocumentFilePath(path, cwd);
+    if (normalized === null) continue;
+    const absolutePath = resolveWorkspaceFilePath(normalized, cwd);
     if (absolutePath.length > FILESYSTEM_METADATA_PATH_MAX_LENGTH || isNetworkPath(absolutePath))
       continue;
-    const key = windows ? relativePath.toLowerCase() : relativePath;
-    if (!byPath.has(key)) byPath.set(key, { relativePath, absolutePath });
+    const key = windows ? normalized.toLowerCase() : normalized;
+    if (!byPath.has(key)) byPath.set(key, { path: normalized, absolutePath });
   }
 
   const candidates = [...byPath.values()];
@@ -75,14 +75,14 @@ export const readThreadDocumentFileStatus = Effect.fn("ThreadDocuments.readFileS
     );
 
     const unconfirmed: string[] = [];
-    for (const [index, { relativePath }] of batch.entries()) {
+    for (const [index, { path }] of batch.entries()) {
       const entry = entries[index];
-      if (entry?.kind === "file") present.push(relativePath);
-      else if (entry?.kind === "directory") missing.push(relativePath);
-      else if (entry === null) unconfirmed.push(relativePath);
+      if (entry?.kind === "file") present.push(path);
+      else if (entry?.kind === "directory") missing.push(path);
+      else if (entry === null && !isAbsolutePath(path)) unconfirmed.push(path);
     }
 
-    // The stat RPC also returns null for unreadable or unsupported paths.
+    // Null also covers unreadable paths. Only workspace files use the content-read fallback.
     const verified = yield* Effect.forEach(
       unconfirmed,
       (relativePath) =>

@@ -98,10 +98,10 @@ export function resolveThreadDocumentFiles(
   const windows = isWindowsAbsolutePath(root);
   for (const path of paths) {
     if (path.trim() === "") continue;
-    const relative = threadDocumentFilePath(path, root);
-    if (relative === null) continue;
-    const key = windows ? relative.toLowerCase() : relative;
-    if (!candidates.has(key)) candidates.set(key, relative);
+    const filePath = threadDocumentFilePath(path, root);
+    if (filePath === null) continue;
+    const key = windows ? filePath.toLowerCase() : filePath;
+    if (!candidates.has(key)) candidates.set(key, filePath);
   }
   return [...candidates.values()];
 }
@@ -109,32 +109,44 @@ export function resolveThreadDocumentFiles(
 export async function validateAndAddThreadDocumentFile(
   threadRef: ScopedThreadRef,
   cwd: string,
-  path: string,
+  path: string | (() => Promise<string>),
   m: M,
 ) {
-  const [relativePath] = resolveThreadDocumentFiles(threadRef, cwd, [path]);
-  if (relativePath === undefined) {
+  const { environmentId } = threadRef;
+  if (!readEnvironmentScope(environmentId, AuthFilesystemReadScope)) {
     showDocumentFileUnavailable(threadRef, m);
     return;
   }
 
-  const { environmentId } = threadRef;
+  let resolvedPath: string;
+  try {
+    resolvedPath = typeof path === "string" ? path : await path();
+  } catch (cause) {
+    showDocumentFileUnavailable(threadRef, m, thrownErrorMessage(cause, m));
+    return;
+  }
+  const [filePath] = resolveThreadDocumentFiles(threadRef, cwd, [resolvedPath]);
+  if (filePath === undefined) {
+    showDocumentFileUnavailable(threadRef, m);
+    return;
+  }
+
   const signal = AbortSignal.timeout(15_000);
   const result = await executeAtomQuery(
     appAtomRegistry,
     projectEnvironment.threadDocumentFileStatus({
       environmentId,
-      input: { cwd, paths: [relativePath] },
+      input: { cwd, paths: [filePath] },
     }),
     { refresh: true, signal, reportFailure: false, reportDefect: false },
   );
   if (
     !signal.aborted &&
     result._tag === "Success" &&
-    result.value.present.includes(relativePath) &&
+    result.value.present.includes(filePath) &&
     readEnvironmentScope(environmentId, AuthFilesystemReadScope)
   ) {
-    saveThreadDocumentFile(threadRef, cwd, relativePath, m);
+    saveThreadDocumentFile(threadRef, cwd, filePath, m);
     return;
   }
 
