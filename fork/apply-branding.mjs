@@ -12,12 +12,39 @@ const { dirname, join } = NodePath;
 const root = join(dirname(NodeURL.fileURLToPath(import.meta.url)), "..");
 const branding = join(root, "fork", "branding");
 
+// CI pipes the previous fork-latest title (empty for the first release) after aligning packages.
+const previousTitle = process.stdin.isTTY ? "" : readFileSync(0, "utf8").trim();
+const { version } = JSON.parse(readFileSync(join(root, "apps/desktop/package.json"), "utf8"));
+if (!/^\d+\.\d+\.\d+$/.test(version)) {
+  throw new Error(`Expected a stable upstream version, got ${version}`);
+}
+const previous = /^Tsui Code (\d+\.\d+\.\d+)(?:-tsui\.(\d{3}))? \([a-f0-9]+\)$/.exec(previousTitle);
+if (previousTitle && !previous) {
+  throw new Error(`Unrecognized fork-latest title: ${previousTitle}`);
+}
+const next = previous?.[1] === version ? Number(previous[2] ?? 0) + 1 : 1;
+if (next > 999) {
+  throw new Error(`All three-digit Tsui build numbers for ${version} have been used`);
+}
+// Padded numeric prerelease identifiers are invalid SemVer. Keep the protocol version unchanged.
+const displayVersion = `${version}-tsui.${String(next).padStart(3, "0")}`;
+
 const replacements = [
   ["apps/desktop/package.json", '"productName": "T3 Code (Beta)"', '"productName": "Tsui Code"'],
   [
     "scripts/build-desktop-artifact.ts",
     'artifactName: "T3-Code-${version}-${arch}.${ext}"',
-    'artifactName: "Tsui-Code-${version}-${arch}.${ext}"',
+    `artifactName: "Tsui-Code-${displayVersion}-\${arch}.\${ext}"`,
+  ],
+  [
+    "apps/desktop/src/app/DesktopAppIdentity.ts",
+    "applicationVersion: environment.appVersion,",
+    `applicationVersion: "${displayVersion}",`,
+  ],
+  [
+    "apps/web/src/components/settings/AboutVersionTitle.tsx",
+    'import { APP_VERSION } from "../../branding";',
+    `const APP_VERSION = "${displayVersion}";`,
   ],
   [
     "apps/desktop/src/app/DesktopEnvironment.ts",
@@ -74,4 +101,4 @@ export function T3Wordmark(props: SVGProps<SVGSVGElement>) {
 `,
 );
 
-console.log("Applied Tsui Code branding.");
+console.log(`display_version=${displayVersion}`);

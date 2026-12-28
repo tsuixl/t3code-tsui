@@ -13,7 +13,7 @@ on:
 
 concurrency:
   group: fork-build-desktop
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 permissions:
   contents: write
@@ -42,6 +42,7 @@ jobs:
         run: |
           set -euo pipefail
           tag="$(git describe --tags --abbrev=0 --match 'v[0-9]*' --exclude '*-*')"
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
           echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
 
       - name: Setup dependencies
@@ -59,8 +60,18 @@ jobs:
         run: node scripts/update-release-package-versions.ts "${{ steps.version.outputs.version }}"
 
       - name: Apply Tsui Code branding
+        id: branding
         shell: bash
-        run: node fork/apply-branding.mjs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          previous=""
+          if git show-ref --verify --quiet refs/tags/fork-latest; then
+            previous="$(gh release view fork-latest --json name --jq .name)"
+            [[ -n "$previous" ]]
+          fi
+          node fork/apply-branding.mjs <<< "$previous" >> "$GITHUB_OUTPUT"
 
       # An update repository without an owner/repo pair leaves out app-update.yml, so the
       # app never polls this repository or upstream for updates.
@@ -88,16 +99,27 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.version.outputs.version }}
+          DISPLAY_VERSION: ${{ steps.branding.outputs.display_version }}
         run: |
           set -euo pipefail
-          shopt -s nullglob
-          assets=(release/*.exe)
-          if [[ ${#assets[@]} -eq 0 ]]; then
-            echo "::error::No installer found in release/"
+          installer="Tsui-Code-$DISPLAY_VERSION-x64.exe"
+          if [[ ! -f "release/$installer" ]]; then
+            echo "::error::Missing release/$installer"
             exit 1
           fi
-          gh release delete fork-latest --cleanup-tag --yes || true
-          gh release create fork-latest "${assets[@]}" \
-            --target "$GITHUB_SHA" \
-            --title "Tsui Code $VERSION (${GITHUB_SHA::7})" \
-            --notes "Unofficial, unsigned Windows x64 build. Not affiliated with or endorsed by T3 Tools, Inc. Based on T3 Code v$VERSION source code plus this fork's changes at $GITHUB_SHA."
+          title="Tsui Code $DISPLAY_VERSION (${GITHUB_SHA::7})"
+          notes="Unofficial, unsigned Windows x64 build. Not affiliated with or endorsed by T3 Tools, Inc. Based on T3 Code v$VERSION source code plus this fork's changes at $GITHUB_SHA."
+          if ! git show-ref --verify --quiet refs/tags/fork-latest; then
+            gh release create fork-latest "release/$installer" --target "$GITHUB_SHA" --title "$title" --notes "$notes"
+            exit 0
+          fi
+          # Preserve the last published number and installer until the new upload succeeds.
+          gh release upload fork-latest "release/$installer" --clobber
+          gh api --method PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/fork-latest" -f sha="$GITHUB_SHA" -F force=true
+          gh release edit fork-latest --title "$title" --notes "$notes"
+          assets="$(gh release view fork-latest --json assets --jq '.assets[].name' | tr -d '\r')"
+          while IFS= read -r asset; do
+            if [[ "$asset" == Tsui-Code-*-x64.exe && "$asset" != "$installer" ]]; then
+              gh release delete-asset fork-latest "$asset" --yes
+            fi
+          done <<< "$assets"
